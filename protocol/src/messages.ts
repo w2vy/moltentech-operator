@@ -1042,7 +1042,12 @@ export const ManageRequest = Envelope.extend({
    * node the whole subscription is cancelled instead (Stripe refuses to remove the last item);
    * `ManageResponse.subscriptionCancelled` says which happened.
    */
-  action: z.enum(["open_portal", "cancel", "cancel_at_period_end", "cancel_item"]),
+  /**
+   * `balance` (Coalition 0.18.1, upgrade_subscription_plan.md "Credit left after a cancel"):
+   * read-only — the bill's customer's Stripe credit, so the hub's cancel confirm can say it
+   * stays on the account. Changes nothing.
+   */
+  action: z.enum(["open_portal", "cancel", "cancel_at_period_end", "cancel_item", "balance"]),
   stripeSubscriptionId: z.string().min(1),
   /** The node's line (`si_…`). Required for `cancel_item`. */
   stripeSubscriptionItemId: z.string().regex(/^si_[A-Za-z0-9]+$/).optional(),
@@ -1060,6 +1065,8 @@ export const ManageResponse = Envelope.extend({
   ok: z.boolean(),
   /** `cancel_item` only: true when the node was the bill's last, so the subscription was cancelled. */
   subscriptionCancelled: z.boolean().optional(),
+  /** `balance` only: the customer's unused credit in cents (Stripe's negative balance, as a positive number; 0 when none). */
+  creditCents: z.number().int().nonnegative().optional(),
 });
 export type ManageResponse = z.infer<typeof ManageResponse>;
 

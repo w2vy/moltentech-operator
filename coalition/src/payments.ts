@@ -118,6 +118,15 @@ export async function handleManage(
     await stripe.subscriptions.cancel(req.stripeSubscriptionId);
     return { schemaVersion: SCHEMA_VERSION, ok: true };
   }
+  if (req.action === "balance") {
+    // Read-only: the credit Stripe keeps on the customer (a negative balance), e.g. an upgrade's.
+    // Stripe never refunds it on a cancel; the hub's confirm says it stays (tom 2026-11-29).
+    const sub = await stripe.subscriptions.retrieve(req.stripeSubscriptionId);
+    const customer = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
+    const cust = await stripe.customers.retrieve(customer);
+    const balance = typeof cust.balance === "number" ? cust.balance : 0;
+    return { schemaVersion: SCHEMA_VERSION, ok: true, creditCents: balance < 0 ? -balance : 0 };
+  }
   if (req.action === "cancel_item") return cancelItem(stripe, req.stripeSubscriptionId, req.stripeSubscriptionItemId!);
   if (req.action === "cancel_at_period_end") {
     // A coupon that says "then: end the rental" (H-D1, tom 2026-11-13): the hub asks during the
