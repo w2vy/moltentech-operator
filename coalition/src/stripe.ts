@@ -25,7 +25,7 @@ export interface StripeLike {
       id: string,
       args?: Record<string, unknown>
     ): Promise<{ customer: string | { id: string }; status?: string } & Record<string, unknown>>;
-    update(id: string, args: Record<string, unknown>): Promise<unknown>;
+    update(id: string, args: Record<string, unknown>, opts?: { idempotencyKey?: string }): Promise<unknown>;
     cancel(id: string, args?: Record<string, unknown>): Promise<unknown>;
     list(args: Record<string, unknown>): Promise<{ data: Record<string, any>[] }>;
   };
@@ -53,6 +53,9 @@ export interface StripeLike {
   customers: {
     retrieve(id: string): Promise<Record<string, any>>;
     update(id: string, args: Record<string, unknown>): Promise<unknown>;
+    /** An upgrade's waiting credit (key: Customers Write). */
+    createBalanceTransaction(id: string, args: Record<string, unknown>, opts?: { idempotencyKey?: string }): Promise<Record<string, any>>;
+    listBalanceTransactions(id: string, args?: Record<string, unknown>): Promise<{ data: Record<string, any>[] }>;
   };
 }
 

@@ -68,7 +68,7 @@ key should touch Refunds, Balance or Payouts.
 | Prices | Write | tier and coupon prices |
 | Products | Write | the product behind a coupon price |
 | Customer portal | Write | the customer's card + invoices page |
-| Customers | Write | keeping one saved copy of each card |
+| Customers | Write | keeping one saved copy of each card; an upgrade's waiting credit (Coalition 0.18.0) |
 | Payment Methods | Write | keeping one saved copy of each card |
 | Invoices | Read | "join my monthly bill": reads back what moving a node onto another bill charged |
 | Webhook Endpoints | Read | `fh-toolkit doctor --check-stripe` only |
