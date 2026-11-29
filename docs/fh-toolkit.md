@@ -390,9 +390,17 @@ runs inside the container and cannot replace its own image; run `fh-toolkit --re
 from your prompt instead.
 
 **History** is kept in `.fh-toolkit-history` in the pinned directory, mode 0600, most
-recent last. It holds no secrets — every option that takes a value takes a *path*
-(`--key`, `--secrets`, `--in`, `--out`), never key material — but it is per-machine
-scratch, so both `.gitignore` and `.dockerignore` exclude it.
+recent last. It holds only the commands typed at `fh-toolkit>`, never the answers to a
+command's questions: a password or token secret typed into `init` is not saved. Commands
+hold no secrets either — every option that takes a value takes a *path* (`--key`,
+`--secrets`, `--in`, `--out`), never key material — so type secrets at the prompts, never
+as arguments. It is per-machine scratch, so both `.gitignore` and `.dockerignore` exclude it.
+
+⚠️ Up to 0.6.56 the history also saved prompt answers, hidden ones included (root@pam
+password, Proxmox token secret, a pasted `COALITION_SIGNING_KEY`). 0.6.57 deletes a history
+file written before it the first time a session opens. That file stayed on this machine
+(mode 0600, never sent by `diagnose`); if anyone else can read that directory, change the
+passwords and token secrets you typed into a session before 0.6.57.
 
 ⚠️ **No arguments and no terminal is an error, not a session.** It prints usage and exits
 1. Opening a session on a pipe would read EOF and vanish, which is how a wrapper missing

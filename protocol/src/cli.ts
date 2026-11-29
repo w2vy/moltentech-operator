@@ -52,7 +52,7 @@
  * `verify` above, which accept either shape.
  */
 import { isFluxTAddress, looksLikeZelId } from "./flux-address";
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -3889,24 +3889,74 @@ export function tokenize(line: string): string[] {
   return out;
 }
 
-const HISTORY_FILE = ".fh-toolkit-history";
+export const HISTORY_FILE = ".fh-toolkit-history";
 const HISTORY_MAX = 500;
+/**
+ * First line of every history file this version writes. A file without it predates the
+ * fix below and may hold prompt answers — passwords included — so it is deleted unread.
+ */
+export const HISTORY_MARKER = "# fh-toolkit history: commands only";
 
-function readHistory(dir: string): string[] {
-  try {
-    return readFileSync(join(dir, HISTORY_FILE), "utf8").split("\n").filter(Boolean).reverse();
-  } catch {
-    return [];
+/**
+ * The commands typed at `fh-toolkit>`, and nothing else.
+ *
+ * ⚠️ Readline adds EVERY line entered in terminal mode to its history, `rl.question()`
+ * answers included, and the session's readline is the one every prompt uses. Muting the
+ * echo in `askHidden` hides an answer from the screen, not from the history. Up to 0.6.56
+ * the history was saved as readline kept it, so `init`'s root@pam password, a Proxmox
+ * token secret and a pasted COALITION_SIGNING_KEY landed in this file in plain text
+ * (found 2026-11-29). Redacting cannot fix that — a password is never saved anywhere for
+ * a redactor to recognise — so answers are never kept: the list is ours, and readline's
+ * copy is replaced with it before every `fh-toolkit>` prompt.
+ */
+export class CommandHistory {
+  private commands: string[];
+
+  constructor(private readonly dir: string) {
+    this.commands = CommandHistory.load(dir);
   }
-}
 
-function writeHistory(dir: string, history: readonly string[]): void {
-  try {
-    // node hands history newest-first; store oldest-first so the file reads like a log.
-    const text = [...history].slice(0, HISTORY_MAX).reverse().join("\n");
-    writeFileSync(join(dir, HISTORY_FILE), text + "\n", { mode: 0o600 });
-  } catch {
-    // A read-only mount is not a reason to lose the session.
+  private static load(dir: string): string[] {
+    const path = join(dir, HISTORY_FILE);
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      return [];
+    }
+    const lines = text.split("\n");
+    if (lines[0] !== HISTORY_MARKER) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // A read-only mount: nothing written there either, so nothing more to lose.
+      }
+      return [];
+    }
+    return lines.slice(1).filter(Boolean).slice(-HISTORY_MAX);
+  }
+
+  /** Newest first, as readline's `history` option and property want it. */
+  forReadline(): string[] {
+    return [...this.commands].reverse();
+  }
+
+  /** Before each `fh-toolkit>` prompt: drop whatever the last command's prompts added. */
+  resetReadline(rl: Interface): void {
+    (rl as unknown as { history: string[] }).history = this.forReadline();
+  }
+
+  /** A line typed at `fh-toolkit>`. Blank lines and a repeat of the last one are not kept. */
+  record(line: string): void {
+    const cmd = line.trim();
+    if (!cmd || this.commands.at(-1) === cmd) return;
+    this.commands.push(cmd);
+    if (this.commands.length > HISTORY_MAX) this.commands = this.commands.slice(-HISTORY_MAX);
+    try {
+      writeFileSync(join(this.dir, HISTORY_FILE), [HISTORY_MARKER, ...this.commands].join("\n") + "\n", { mode: 0o600 });
+    } catch {
+      // A read-only mount is not a reason to lose the session.
+    }
   }
 }
 
@@ -3938,13 +3988,13 @@ function rewriteConsole(fn: (s: string) => string): () => void {
  * commands (see `Ctx`), and one mount decision instead of one per command.
  */
 async function session(ctx: Ctx): Promise<number> {
+  const history = new CommandHistory(ctx.dir);
   const rl = createInterface({
     input: process.stdin,
     output: process.stdout,
-    history: readHistory(ctx.dir),
+    history: history.forReadline(),
     historySize: HISTORY_MAX,
   });
-  rl.on("history", (h: string[]) => writeHistory(ctx.dir, h));
   // Commands that ask questions reuse this rather than opening a second interface on the
   // same TTY, which would echo every keystroke twice.
   ctx.rl = rl;
@@ -3964,12 +4014,14 @@ async function session(ctx: Ctx): Promise<number> {
 
   for (;;) {
     let line: string;
+    history.resetReadline(rl);
     try {
       line = await rl.question("fh-toolkit> ");
     } catch {
       break; // Ctrl-C on the prompt
     }
     if (line === null || line === undefined) break;
+    history.record(line);
     // `# …` is a note to self (or to whoever reads the transcript), not a command.
     if (line.trim().startsWith("#")) continue;
     const argv = tokenize(line);
