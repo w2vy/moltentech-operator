@@ -67,7 +67,10 @@ const creditOf = (inv: Record<string, any> | null | undefined) => (typeof inv?.t
  * 5. The waiting credit (B4), once every line is off: a customer balance credit, capped at half
  *    a month of the new node, given once per upgrade (looked up by its metadata on a retry).
  *
- * Idempotent on `idempotencyKey`: a retry finds the new line by `mtIntentId`, skips what is done.
+ * A split (0.19.0, `extraIntentIds`): several new lines of the same tier in the same ONE update,
+ * one relay each. MT refusing one takes only that line off; its share is reported to refund.
+ *
+ * Idempotent on `idempotencyKey`: a retry finds the new lines by `mtIntentId`, skips what is done.
  */
 export async function handleUpgrade(
   stripe: StripeLike,
@@ -98,15 +101,20 @@ export async function handleUpgrade(
   const has = (bill: string, itemId: string) => (items[bill] ?? []).some((i) => String(i.id) === itemId);
   const targetLines = byBill.get(target) ?? [];
 
-  let newItem = (items[target] ?? []).find((i) => (i.metadata ?? {}).mtIntentId === req.customer.mtIntentId);
+  // Every new node, one hub intent each: the upgrade's own, then a split's extras (0.19.0).
+  const intents = [req.customer.mtIntentId, ...(req.extraIntentIds ?? [])];
+  const lineFor = (intentId: string) => (items[target] ?? []).find((i) => (i.metadata ?? {}).mtIntentId === intentId);
 
-  if (!newItem) {
+  // All new lines go in with ONE update, so either none is on the bill (first try) or all are.
+  if (!lineFor(intents[0]!)) {
     const t = subs[target]!;
     if (t.status !== "active") return no("not_eligible", "That bill can't take a new node right now.");
     if ((Array.isArray(t.discounts) && t.discounts.length > 0) || t.discount) {
       return no("not_eligible", "That bill has a discount that would apply to every node on it. Pick another bill.");
     }
-    if ((items[target]?.length ?? 0) - targetLines.length + 1 > MAX_ITEMS) return no("not_eligible", "That bill already has 100 nodes.");
+    if ((items[target]?.length ?? 0) - targetLines.length + intents.length > MAX_ITEMS) {
+      return no("not_eligible", "That bill would have more than 100 nodes. Pick another bill.");
+    }
     for (const l of req.remove) {
       const s = subs[l.stripeSubscriptionId]!;
       const line = (items[l.stripeSubscriptionId] ?? []).find((i) => String(i.id) === l.stripeSubscriptionItemId);
@@ -127,7 +135,7 @@ export async function handleUpgrade(
       }
     }
 
-    // 2. The target bill: the new node in, its picked lines out, one prorated invoice.
+    // 2. The target bill: the new node(s) in, its picked lines out, one prorated invoice.
     const { productId } = await ensureTierPrice(stripe, cfg.providerSlug, req.tier, tierCents);
     if (!productId) throw new Error("the tier price has no product");
     try {
@@ -135,11 +143,11 @@ export async function handleUpgrade(
         target,
         {
           items: [
-            {
+            ...intents.map((intentId) => ({
               price_data: { currency: "usd", product: productId, unit_amount: tierCents, recurring: { interval: "month" } },
               quantity: 1,
-              metadata: { mtCustomerId: req.customer.mtCustomerId, mtIntentId: req.customer.mtIntentId, tier: req.tier, [MD_UPGRADE]: key },
-            },
+              metadata: { mtCustomerId: req.customer.mtCustomerId, mtIntentId: intentId, tier: req.tier, [MD_UPGRADE]: key },
+            })),
             ...targetLines.map((l) => ({ id: l.stripeSubscriptionItemId, deleted: true })),
           ],
           proration_behavior: "always_invoice",
@@ -154,60 +162,82 @@ export async function handleUpgrade(
       throw err;
     }
     items[target] = (await stripe.subscriptionItems.list({ subscription: target, limit: MAX_ITEMS })).data;
-    newItem = items[target]!.find((i) => (i.metadata ?? {}).mtIntentId === req.customer.mtIntentId);
-    if (!newItem) throw new Error(`${target}: the new line is not on the bill after the update`);
+    if (!lineFor(intents[0]!)) throw new Error(`${target}: the new line is not on the bill after the update`);
   }
 
-  const newId = String(newItem.id);
-  const inv = await targetInvoice(stripe, target, newId);
+  const first = lineFor(intents[0]!)!;
+  const inv = await targetInvoice(stripe, target, String(first.id));
   const chargedCents = typeof inv?.amount_paid === "number" ? inv.amount_paid : 0;
   let creditedCents = creditOf(inv);
   const removed = targetLines.map((l) => l.stripeSubscriptionItemId).filter((id) => !has(target, id));
-  const periodEnd = iso(newItem.current_period_end ?? subs[target]!.current_period_end);
+  const periodEnd = iso(first.current_period_end ?? subs[target]!.current_period_end);
+  /** What the update charged for one new line: its proration lines on the invoice. */
+  const lineCharge = (itemId: string) =>
+    ((inv?.lines?.data ?? []) as Record<string, any>[])
+      .filter((l) => lineOf(l) === itemId && isProration(l))
+      .reduce((sum, l) => sum + Math.max(0, Number(l.amount ?? 0)), 0);
 
-  // 3. MT mints the new node the way it mints every rental.
-  let rentalCode = (newItem.metadata ?? {}).rentalCode as string | undefined;
-  if (!rentalCode) {
-    const ev = {
-      schemaVersion: SCHEMA_VERSION,
-      type: "subscription.item_added",
-      providerSlug: cfg.providerSlug,
-      stripeEventId: `mt_upgrade_${newId}`,
-      occurredAt: new Date().toISOString(),
-      stripeSubscriptionId: target,
-      stripeSubscriptionItemId: newId,
-      stripeCustomerId: req.customer.stripeCustomerId,
-      mtCustomerId: req.customer.mtCustomerId,
-      mtIntentId: req.customer.mtIntentId,
-      email: req.customer.email,
-      tier: req.tier,
-      priceCents: tierCents,
-      amountPaidCents: chargedCents,
-      currency: "usd",
-      currentPeriodStart: iso(newItem.current_period_start ?? subs[target]!.current_period_start)!,
-      currentPeriodEnd: periodEnd!,
-    } as PaymentEvent;
-    let result: RelayResult = { delivered: false, accepted: false };
-    for (let attempt = 0; attempt < 3 && !result.delivered; attempt++) {
-      result = await relay(cfg, ev).catch(() => ({ delivered: false, accepted: false }) as RelayResult);
-    }
-    if (!result.accepted || !result.rentalCode) {
+  // 3. MT mints each new node the way it mints every rental.
+  const rentalCodes: string[] = [];
+  const refused: { mtIntentId: string; chargedCents: number }[] = [];
+  const newIds: string[] = [];
+  for (const intentId of intents) {
+    const item = lineFor(intentId);
+    if (!item) continue; // refused on an earlier try: its line already came off
+    const id = String(item.id);
+    let code = (item.metadata ?? {}).rentalCode as string | undefined;
+    if (!code) {
+      const ev = {
+        schemaVersion: SCHEMA_VERSION,
+        type: "subscription.item_added",
+        providerSlug: cfg.providerSlug,
+        stripeEventId: `mt_upgrade_${id}`,
+        occurredAt: new Date().toISOString(),
+        stripeSubscriptionId: target,
+        stripeSubscriptionItemId: id,
+        stripeCustomerId: req.customer.stripeCustomerId,
+        mtCustomerId: req.customer.mtCustomerId,
+        mtIntentId: intentId,
+        email: req.customer.email,
+        tier: req.tier,
+        priceCents: tierCents,
+        amountPaidCents: intents.length === 1 ? chargedCents : lineCharge(id),
+        currency: "usd",
+        currentPeriodStart: iso(item.current_period_start ?? subs[target]!.current_period_start)!,
+        currentPeriodEnd: periodEnd!,
+      } as PaymentEvent;
+      let result: RelayResult = { delivered: false, accepted: false };
+      for (let attempt = 0; attempt < 3 && !result.delivered; attempt++) {
+        result = await relay(cfg, ev).catch(() => ({ delivered: false, accepted: false }) as RelayResult);
+      }
+      if (!result.accepted || !result.rentalCode) {
+        await stripe.subscriptionItems
+          .del(id, { proration_behavior: "none" })
+          .catch((e: Error) => console.error(`[upgrade] could not remove ${id} after a refusal: ${e.message}`));
+        const share = intents.length === 1 ? chargedCents : lineCharge(id);
+        console.error(`[upgrade] ${target}: MT did not take ${intentId} (${result.reason ?? (result.delivered ? "refused" : "unreachable")}) — ${share}¢ to refund by hand`);
+        refused.push({ mtIntentId: intentId, chargedCents: share });
+        continue;
+      }
+      code = result.rentalCode;
       await stripe.subscriptionItems
-        .del(newId, { proration_behavior: "none" })
-        .catch((e: Error) => console.error(`[upgrade] could not remove ${newId} after a refusal: ${e.message}`));
-      console.error(`[upgrade] ${target}: MT did not take the new node (${result.reason ?? (result.delivered ? "refused" : "unreachable")}) — ${chargedCents}¢ charged, refund by hand`);
-      return no("refused", "The new node couldn't be set up, so it was taken off your bill. The operator will refund what was charged.", {
-        chargedCents,
-        creditedCents,
-        stripeSubscriptionItemId: newId,
-        removed,
-      });
+        .update(id, { metadata: { rentalCode: code } })
+        .catch((e: Error) => console.error(`[upgrade] could not stamp ${code} on ${id}: ${e.message}`));
     }
-    rentalCode = result.rentalCode;
-    await stripe.subscriptionItems
-      .update(newId, { metadata: { rentalCode } })
-      .catch((e: Error) => console.error(`[upgrade] could not stamp ${rentalCode} on ${newId}: ${e.message}`));
+    rentalCodes.push(code);
+    newIds.push(id);
   }
+  if (rentalCodes.length === 0) {
+    return no("refused", "The new node couldn't be set up, so it was taken off your bill. The operator will refund what was charged.", {
+      chargedCents,
+      creditedCents,
+      stripeSubscriptionItemId: String(first.id),
+      removed,
+      ...(intents.length > 1 ? { refused } : {}),
+    });
+  }
+  const rentalCode = rentalCodes[0]!;
+  const newId = newIds[0]!;
 
   // 4. The other bills: credits only.
   const pending: string[] = [];
@@ -267,7 +297,7 @@ export async function handleUpgrade(
   }
 
   console.log(
-    `[upgrade] ${target}: + ${newId} ${rentalCode} (${req.tier}), ${removed.length} line(s) off, ${pending.length} pending, ` +
+    `[upgrade] ${target}: + ${newIds.join(",")} ${rentalCodes.join(",")} (${req.tier}), ${removed.length} line(s) off, ${pending.length} pending, ` +
       `${chargedCents}¢ charged, ${creditedCents}¢ credited`
   );
   return {
@@ -282,5 +312,6 @@ export async function handleUpgrade(
     ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
     removed,
     ...(pending.length ? { pending } : {}),
+    ...(intents.length > 1 ? { rentalCodes, ...(refused.length ? { refused } : {}) } : {}),
   };
 }
