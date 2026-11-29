@@ -339,6 +339,8 @@ export function itemsChangedEvent(event: StripeEvent, providerSlug: string): Pay
 export const MOVED_TO = "mtMovedTo";
 /** Item metadata on a line moved by `/join-bill`: the bill it came from. Not a line added by hand. */
 export const JOINED_FROM = "mtJoinedFrom";
+/** Bill metadata (`/upgrade`): cancelled because its nodes went into an upgrade on this bill. Not an end. */
+export const UPGRADED_TO = "mtUpgradedTo";
 
 /** Map a Stripe event to a normalized PaymentEvent, or null to ignore. */
 export function normalizeEvent(event: StripeEvent, providerSlug: string): PaymentEvent | null {
@@ -377,6 +379,9 @@ export function normalizeEvent(event: StripeEvent, providerSlug: string): Paymen
       // nodes' periods and record the part-month as their charge (customer_subscription_plan.md G4).
       // An ended trial (also `subscription_update`) carries a normal line and still relays.
       if (o.billing_reason === "subscription_update" && onlyProrations(o)) return null;
+      // Nothing paid and nothing but prorations: a bill cancelled for an upgrade (`/upgrade`), its
+      // credit gone to the balance. There is no renewal to record (upgrade_subscription_plan.md).
+      if (onlyProrations(o) && (o.amount_paid ?? 0) === 0) return null;
       const line = o.lines?.data?.[0]?.period;
       return {
         ...base,
@@ -397,6 +402,11 @@ export function normalizeEvent(event: StripeEvent, providerSlug: string): Paymen
       // its new line. Relaying it would end the rental (customer_subscription_plan.md phase 4).
       if ((o.metadata ?? {})[MOVED_TO]) {
         console.log(`[payments] ${event.id}: ${o.id} closed — its node moved to ${(o.metadata ?? {})[MOVED_TO]}, not relayed`);
+        return null;
+      }
+      // Every node on it went into an upgrade (`/upgrade`): the hub ends those rentals itself.
+      if ((o.metadata ?? {})[UPGRADED_TO]) {
+        console.log(`[payments] ${event.id}: ${o.id} closed — its nodes went into an upgrade on ${(o.metadata ?? {})[UPGRADED_TO]}, not relayed`);
         return null;
       }
       return { ...base, type: "subscription.cancelled", stripeSubscriptionId: o.id } as PaymentEvent;

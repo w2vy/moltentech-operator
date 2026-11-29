@@ -178,7 +178,7 @@ export const KEY_PERMISSIONS: KeyPermission[] = [
   { name: "Prices", path: () => "/v1/prices/price_fhprobe0", uses: "tier and coupon prices", severity: "error" },
   { name: "Products", path: () => "/v1/products/prod_fhprobe0", uses: "the product behind a coupon price", severity: "error" },
   { name: "Customer portal", path: () => "/v1/billing_portal/configurations/bpc_fhprobe0", uses: "the customer's card + invoices page", severity: "error" },
-  { name: "Customers", path: () => "/v1/customers/cus_fhprobe0", uses: "keeping one saved copy of each card (moves the customer's default card)", severity: "warning" },
+  { name: "Customers", path: () => "/v1/customers/cus_fhprobe0", uses: "keeping one saved copy of each card (moves the customer's default card), and an upgrade's waiting credit", severity: "warning" },
   { name: "Payment Methods", path: () => "/v1/payment_methods/pm_fhprobe0/detach", uses: "keeping one saved copy of each card (removes the copies)", severity: "warning" },
   { name: "Invoices", level: "Read", path: () => "/v1/invoices/in_fhprobe0", uses: "\"join my monthly bill\" (reads what the move charged)", severity: "error" },
 ];

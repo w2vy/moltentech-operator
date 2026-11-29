@@ -190,6 +190,80 @@ export const JoinBillResponse = Envelope.extend({
 export type JoinBillResponse = z.infer<typeof JoinBillResponse>;
 
 // ───────────────────────────────────────────────────────────────────────────
+// 1d. upgrade  —  MT → operator Coalition (upgrade_subscription_plan.md phase 2)
+//     Several nodes waiting for a collateral (NEEDS CONFIG, no VM) become one bigger node with
+//     the same operator. On the target bill, in ONE update: the new line is added and that
+//     bill's picked lines removed, prorated (`always_invoice`), so only the net is charged or
+//     credited. Then the picked lines on the customer's other bills are removed (credits only),
+//     and the half waiting-time credit goes on the customer's Stripe balance. The new line's
+//     `subscription.item_added` relays as for `/add-item`, so MT mints the rental the usual way.
+// ───────────────────────────────────────────────────────────────────────────
+export const UpgradeRemoveLine = z.object({
+  rentalCode: z.string().min(1),
+  stripeSubscriptionId: z.string().regex(/^sub_[A-Za-z0-9]+$/),
+  stripeSubscriptionItemId: z.string().regex(/^si_[A-Za-z0-9]+$/),
+});
+export type UpgradeRemoveLine = z.infer<typeof UpgradeRemoveLine>;
+
+export const UpgradeRequest = Envelope.extend({
+  providerSlug: ProviderSlug,
+  /** The new node's tier. */
+  tier: TierKey,
+  /** The bill that gets the new node (the customer's pick). Must be `active`. */
+  targetSubscriptionId: z.string().regex(/^sub_[A-Za-z0-9]+$/),
+  customer: z.object({
+    mtCustomerId: z.string().min(1),
+    email: z.string().email(),
+    /** The hub's CheckoutIntent (holds the reserved slot + new collateral); on `subscription.item_added`. */
+    mtIntentId: z.string().min(1),
+    /** Must own the target AND every bill a removed line is on (review finding 5). */
+    stripeCustomerId: z.string().regex(/^cus_[A-Za-z0-9]+$/),
+  }),
+  /** The nodes given up for the new one. */
+  remove: z.array(UpgradeRemoveLine).min(1).max(100),
+  /** Half the time the nodes waited on the operator's delete; capped by the Coalition. */
+  waitCreditCents: z.number().int().nonnegative().default(0),
+  /** One per upgrade. A retry of the same upgrade reuses it and finishes what is left. */
+  idempotencyKey: z.string().min(1),
+});
+export type UpgradeRequest = z.infer<typeof UpgradeRequest>;
+
+/**
+ * Why nothing changed. `not_eligible`: a bill or line is not this customer's, the target is not
+ * active / full / has a bill-wide discount, a line is set to end, or the key can't add the waiting
+ * credit. `card_failed` / `action_required`: the net charge was declined or needs 3-D Secure.
+ * `refused`: the bill WAS changed but MT would not take the new node — the new line was removed;
+ * the operator refunds `chargedCents` by hand (as `/add-item`'s D12).
+ */
+export const UpgradeRefusal = z.enum(["not_eligible", "card_failed", "action_required", "refused"]);
+export type UpgradeRefusal = z.infer<typeof UpgradeRefusal>;
+
+export const UpgradeResponse = Envelope.extend({
+  upgraded: z.boolean(),
+  reason: UpgradeRefusal.optional(),
+  /** Plain words for the customer when not upgraded. */
+  message: z.string().optional(),
+  /** The new node's line and rental. */
+  stripeSubscriptionItemId: z.string().min(1).optional(),
+  rentalCode: z.string().min(1).optional(),
+  /** Charged now on the card (the net on the target bill, when it is a charge). */
+  chargedCents: z.number().int().nonnegative().optional(),
+  /** Put on the customer's Stripe balance: proration credits beyond any charge, plus the waiting credit. */
+  creditedCents: z.number().int().nonnegative().optional(),
+  /** The waiting credit actually given (after the cap). */
+  waitCreditCents: z.number().int().nonnegative().optional(),
+  /** The new node's monthly price. */
+  priceCents: z.number().int().nonnegative().optional(),
+  /** The target bill's renewal. */
+  currentPeriodEnd: Timestamp.optional(),
+  /** Lines taken off (this call or an earlier try). */
+  removed: z.array(z.string()).optional(),
+  /** Lines a Stripe error left on their bill: call again with the same key. */
+  pending: z.array(z.string()).optional(),
+});
+export type UpgradeResponse = z.infer<typeof UpgradeResponse>;
+
+// ───────────────────────────────────────────────────────────────────────────
 // 2. payment-event  —  operator Coalition → MT
 //    Normalized Stripe webhook relayed outbound. The Coalition does NOT 200-ack
 //    Stripe until MT accepts this, so Stripe's retry is the durable queue.
