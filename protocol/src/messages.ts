@@ -221,6 +221,12 @@ export const UpgradeRequest = Envelope.extend({
   }),
   /** The nodes given up for the new one. */
   remove: z.array(UpgradeRemoveLine).min(1).max(100),
+  /**
+   * A split (Coalition 0.19.0): MORE new nodes of the same tier, one hub intent each, beside
+   * `customer.mtIntentId`. Each becomes its own line and its own `subscription.item_added`.
+   * Absent = one new node (Coalition 0.18.x requests).
+   */
+  extraIntentIds: z.array(z.string().min(1)).max(99).optional(),
   /** Half the time the nodes waited on the operator's delete; capped by the Coalition. */
   waitCreditCents: z.number().int().nonnegative().default(0),
   /** One per upgrade. A retry of the same upgrade reuses it and finishes what is left. */
@@ -260,6 +266,13 @@ export const UpgradeResponse = Envelope.extend({
   removed: z.array(z.string()).optional(),
   /** Lines a Stripe error left on their bill: call again with the same key. */
   pending: z.array(z.string()).optional(),
+  /** A split (0.19.0+): every new node, in intent order (`customer.mtIntentId` first). */
+  rentalCodes: z.array(z.string().min(1)).optional(),
+  /**
+   * A split: new nodes MT would not take. Each line came off (no proration); `chargedCents` is
+   * that line's share of the charge, for the operator to refund by hand. The others stand.
+   */
+  refused: z.array(z.object({ mtIntentId: z.string().min(1), chargedCents: z.number().int().nonnegative() })).optional(),
 });
 export type UpgradeResponse = z.infer<typeof UpgradeResponse>;
 

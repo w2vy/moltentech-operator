@@ -37,6 +37,7 @@ type Opts = {
   probeError?: unknown;
   balance?: Record<string, any>[];
   relay?: { delivered: boolean; accepted: boolean; rentalCode?: string; reason?: string };
+  refuseIntent?: string;
 };
 
 function fake(opts: Opts = {}) {
@@ -74,9 +75,11 @@ function fake(opts: Opts = {}) {
         if (Array.isArray(args.items)) {
           const gone = new Set(args.items.filter((i: any) => i.deleted).map((i: any) => i.id));
           items[id] = (items[id] ?? []).filter((i) => !gone.has(i.id));
-          for (const i of args.items.filter((i: any) => !i.deleted)) {
-            items[id]!.push({ id: "si_new", price: { unit_amount: i.price_data.unit_amount }, metadata: { ...i.metadata }, current_period_end: RENEWAL });
-          }
+          args.items
+            .filter((i: any) => !i.deleted)
+            .forEach((i: any, n: number) => {
+              items[id]!.push({ id: n === 0 ? "si_new" : `si_new${n + 1}`, price: { unit_amount: i.price_data.unit_amount }, metadata: { ...i.metadata }, current_period_end: RENEWAL });
+            });
           latest[id] = { total: id === "sub_main" ? 1200 : -500, amount_paid: id === "sub_main" ? 1200 : 0 };
         }
       },
@@ -100,7 +103,21 @@ function fake(opts: Opts = {}) {
       list: async (a: { subscription: string }) => ({
         data:
           a.subscription === "sub_main" && latest.sub_main
-            ? [{ id: "in_up", amount_paid: latest.sub_main.amount_paid, total: latest.sub_main.total, lines: { data: [{ subscription_item: "si_new", proration: true }] } }]
+            ? [
+                {
+                  id: "in_up",
+                  amount_paid: latest.sub_main.amount_paid,
+                  total: latest.sub_main.total,
+                  lines: {
+                    data: [
+                      { subscription_item: "si_new", proration: true, amount: 400 },
+                      { subscription_item: "si_new2", proration: true, amount: 400 },
+                      { subscription_item: "si_new3", proration: true, amount: 400 },
+                      { subscription_item: "si_a", proration: true, amount: -400 },
+                    ],
+                  },
+                },
+              ]
             : [],
       }),
     },
@@ -115,7 +132,10 @@ function fake(opts: Opts = {}) {
   } as unknown as StripeLike;
   const relay = async (_c: unknown, ev: any) => {
     calls.relayed.push(ev);
-    return opts.relay ?? { delivered: true, accepted: true, rentalCode: "MT-0200" };
+    if (opts.refuseIntent && ev.mtIntentId === opts.refuseIntent) return { delivered: true, accepted: false, reason: "no_slot" };
+    if (opts.relay) return opts.relay;
+    const n = calls.relayed.length;
+    return { delivered: true, accepted: true, rentalCode: `MT-02${String(n - 1).padStart(2, "0")}` };
   };
   return { stripe, calls, relay, items, subs };
 }
@@ -257,4 +277,52 @@ test("a bill cancelled for an upgrade, and its credit-only invoice, are not rela
   assert.equal(normalizeEvent(ev("invoice.payment_succeeded", credit), SLUG), null);
   // A plain cancel still relays.
   assert.equal(normalizeEvent(ev("customer.subscription.deleted", { id: "sub_two", metadata: {} }), SLUG)?.type, "subscription.cancelled");
+});
+
+test("a split: several new lines in the ONE target update, one relay each, every rental code back", async () => {
+  const f = fake();
+  const res = await handleUpgrade(
+    f.stripe,
+    { ...cfg, tierPrices: { cumulus: 800, nimbus: 2500 } },
+    req({ tier: "cumulus", extraIntentIds: ["ci_2", "ci_3"], remove: [{ rentalCode: "MT-0101", stripeSubscriptionId: "sub_main", stripeSubscriptionItemId: "si_a" }], waitCreditCents: 0 }),
+    f.relay
+  );
+  assert.equal(f.calls.updated.length, 1);
+  const [, args] = f.calls.updated[0]!;
+  assert.deepEqual(args.items.filter((i: any) => !i.deleted).map((i: any) => i.metadata.mtIntentId), ["ci_up", "ci_2", "ci_3"]);
+  assert.deepEqual(args.items.filter((i: any) => i.deleted), [{ id: "si_a", deleted: true }]);
+  assert.deepEqual(f.calls.relayed.map((e) => [e.mtIntentId, e.stripeSubscriptionItemId, e.amountPaidCents]), [
+    ["ci_up", "si_new", 400],
+    ["ci_2", "si_new2", 400],
+    ["ci_3", "si_new3", 400],
+  ]);
+  assert.equal(res.upgraded, true);
+  assert.deepEqual(res.rentalCodes, ["MT-0200", "MT-0201", "MT-0202"]);
+  assert.equal(res.rentalCode, "MT-0200");
+  assert.equal(res.refused, undefined);
+});
+
+test("a split where MT refuses one new node: only that line comes off, its share to refund; the rest stand", async () => {
+  const f = fake({ refuseIntent: "ci_2" });
+  const res = await handleUpgrade(
+    f.stripe,
+    cfg,
+    req({ tier: "cumulus", extraIntentIds: ["ci_2", "ci_3"], remove: [{ rentalCode: "MT-0101", stripeSubscriptionId: "sub_main", stripeSubscriptionItemId: "si_a" }], waitCreditCents: 0 }),
+    f.relay
+  );
+  assert.equal(res.upgraded, true);
+  assert.deepEqual(f.calls.deleted, [["si_new2", { proration_behavior: "none" }]]);
+  assert.deepEqual(res.refused, [{ mtIntentId: "ci_2", chargedCents: 400 }]);
+  assert.equal(res.rentalCodes?.length, 2);
+});
+
+test("a split retried after it went through: no second update, no second relay", async () => {
+  const f = fake();
+  const r = req({ tier: "cumulus", extraIntentIds: ["ci_2"], remove: [{ rentalCode: "MT-0101", stripeSubscriptionId: "sub_main", stripeSubscriptionItemId: "si_a" }], waitCreditCents: 0 });
+  await handleUpgrade(f.stripe, cfg, r, f.relay);
+  for (const i of f.items.sub_main!) if (i.metadata?.mtIntentId) i.metadata.rentalCode = i.id === "si_new" ? "MT-0200" : "MT-0201";
+  const again = await handleUpgrade(f.stripe, cfg, r, f.relay);
+  assert.equal(f.calls.updated.length, 1);
+  assert.equal(f.calls.relayed.length, 2);
+  assert.deepEqual(again.rentalCodes, ["MT-0200", "MT-0201"]);
 });
