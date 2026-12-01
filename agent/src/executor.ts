@@ -13,6 +13,7 @@ import { allocateVmId, VMID_MIN, VMID_MAX } from "./vmid";
 import { getClusterVmIds, getNodeStatuses, getQemuList, setVmName } from "./health";
 import { freshStopDeps, hardStopIfFresh, type FreshStopDeps } from "./fresh-vm-stop";
 import { existingVmFence, existingVmFor, planRename, toListing } from "./existing-vm";
+import { needsTwinFence, twinVmFence } from "./twin-vm";
 import { ensureDatedIso } from "./iso-name";
 import type { VmListing } from "./existing-vm";
 
@@ -775,9 +776,12 @@ async function rename(job: Job, cfg: AgentConfig): Promise<ExecResult> {
 function withExistingVmFence(inner: Executor): Executor {
   return async (job, cfg) => {
     const mark = existingVmFor(reloadInventory(cfg), job.slot.nodeName, job.slot.vmName);
-    if (mark && job.action !== "delete" && job.action !== "rename") {
+    const fenceMark = !!mark && job.action !== "delete" && job.action !== "rename";
+    // The twin fence (`twin-vm.ts`) needs a real listing; dry-run has none, so it is skipped there.
+    const fenceTwin = !cfg.dryRun && needsTwinFence(job);
+    if (fenceMark || fenceTwin) {
       const listing = cfg.dryRun ? null : await nodeListing(cfg, job.slot.nodeName);
-      const refusal = existingVmFence(job, mark, listing);
+      const refusal = (fenceMark ? existingVmFence(job, mark, listing) : null) ?? (fenceTwin ? twinVmFence(job, listing) : null);
       if (refusal) return refusal;
     }
     return inner(job, cfg);
