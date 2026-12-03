@@ -21,6 +21,7 @@ was destroyed.
 | 3 | [Check and burn in the host](#3-check-and-burn-in-the-host) | agent host → new host | yes | yes |
 | 4 | [Join the cluster](#4-join-the-cluster) | new host | — | yes |
 | 4s | [Give the agent its login](#4s-standalone-give-the-agent-its-login) | agent host | yes | — |
+| 4c | [A second cluster: a login per member](#4c-a-second-cluster-a-login-per-member) | agent host | instead of 4s, for each member of a second cluster | — |
 | 5 | [Attest the host](#5-attest-the-host) | agent host, Flux, `/onboard` | yes | yes |
 | 6 | [Add it to your inventory](#6-add-it-to-your-inventory) | agent host | yes | yes |
 | 7 | [Offer the slots](#7-offer-the-slots-operators-only) (Operators only) | agent host | yes | yes |
@@ -32,8 +33,8 @@ was destroyed.
   host with a 409 and rejects **all** of it, your existing hosts included.
 - **Burn in (3) before inventory (6).** A new slot starts as `available`. Once the inventory is
   accepted, a node can be placed on it.
-- **Standalone: login (4s) before inventory (6).** Without it the agent looks for the new host at
-  your first host's address, and its jobs fail.
+- **Standalone: login (4s, or 4c) before inventory (6).** Without it the agent looks for the new
+  host at your first host's address, and its jobs fail.
 
 The examples use `pve1` (`192.168.1.11`) for the host you already have and `pve2`
 (`192.168.1.12`) for the new one.
@@ -249,6 +250,62 @@ per-host setting and must have the same name on every host, normally `local`.
 
 Keep these lines for as long as the host has nodes. Without them its teardowns fail, with a message
 naming the lines.
+
+## 4c. A second cluster: a login per member
+
+For a cluster your agent does not reach yet, often at another site. Each member is added like a
+standalone host, with its own three lines: the agent finds a host's endpoint by its node name,
+not by its cluster. Steps 1 and 3 still apply to each member; skip 2 and 4.
+
+**Reaching it from another site.** Use a WireGuard tunnel from the agent host to one member, and
+put the tunnel IP in the URL. Do not open 8006 to the internet. Check from the agent host:
+
+```sh
+curl -k https://10.9.0.2:8006     # any HTTP answer is fine; a timeout is not
+```
+
+The node names must be different from every host you already have, in either cluster.
+
+The examples use `rb1` and `rb2` for the members, both reached at `10.9.0.2`.
+
+**The first member** is exactly step 4s:
+
+```sh
+fh-toolkit proxmox --host rb1     # URL https://10.9.0.2:8006; "already have a token": n
+```
+
+**Every other member** uses the **same URL** and the **same token**. Any member answers for the
+whole cluster, and tokens belong to the cluster, so the first run made it for all of them.
+Answering **n** again stops with `token … already exists`. Copy the first member's values:
+
+```sh
+fh-toolkit proxmox --host rb2 --url https://10.9.0.2:8006 \
+  --token-id 'fh-agent@pve!agent' \
+  --token-secret "$(grep '^PROXMOX_TOKEN_SECRET_RB1=' .env.operator | cut -d= -f2-)"
+```
+
+It checks the login and that the cluster has a node called `rb2`. `.env.operator` then has:
+
+```
+PROXMOX_URL_RB1=https://10.9.0.2:8006
+PROXMOX_TOKEN_ID_RB1=fh-agent@pve!agent
+PROXMOX_TOKEN_SECRET_RB1=…
+PROXMOX_URL_RB2=https://10.9.0.2:8006
+PROXMOX_TOKEN_ID_RB2=fh-agent@pve!agent
+PROXMOX_TOKEN_SECRET_RB2=…        # the same secret
+```
+
+```sh
+fh-agent restart
+fh-agent logs                     # "own Proxmox endpoint for RB1 …" and "… for RB2 …"
+```
+
+⚠️ **One URL means one way in.** If the member behind `10.9.0.2` is down, or the tunnel is, the
+agent reaches none of that cluster until it is back. A tunnel to each member, with each member's
+lines on its own tunnel IP, avoids that.
+
+Everything else is as for a standalone host: keep the lines while the host has nodes, and in
+step 6 each member is its own inventory entry.
 
 ## 5. Attest the host
 
