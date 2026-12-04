@@ -25,6 +25,7 @@
  */
 
 import https from "node:https";
+import { TIER_SQUEEZED_MB } from "./vm-memory";
 
 /** Proxmox self-signs by default; there is no CA to check against on a LAN hypervisor,
  * and refusing here would mean refusing every real deployment. */
@@ -278,12 +279,22 @@ export const TIER_VM_SIZES: Array<{ tier: string; cores: number; memMb: number; 
   { tier: "cumulus", cores: 4, memMb: 8192, diskGb: 220 },
 ];
 
+/**
+ * The least memory a VM of each tier is still a node at: FluxOS reports RAM in whole GB rounded
+ * down and passes a cumulus at 7 (a 7424 MB VM, pve31 12-04), and the small-RAM squeeze builds
+ * under the default size (`TIER_SQUEEZED_MB`). The lower of the two, so a squeezed node an
+ * operator already runs is still offered for Adopt.
+ */
+export function tierMemFloorMb(t: { tier: string; memMb: number }): number {
+  return Math.min(t.memMb - 1024, TIER_SQUEEZED_MB[t.tier] ?? t.memMb);
+}
+
 /** The largest tier this VM is sized for, or undefined when it is under cumulus. */
 export function tierForVm(vm: Pick<QemuVm, "cpus" | "maxmem" | "maxdisk">): string | undefined {
   const MiB = 1024 * 1024;
   const GiB = 1024 * MiB;
   return TIER_VM_SIZES.find(
-    (t) => vm.cpus >= t.cores && vm.maxmem >= t.memMb * MiB && vm.maxdisk >= t.diskGb * GiB
+    (t) => vm.cpus >= t.cores && vm.maxmem >= tierMemFloorMb(t) * MiB && vm.maxdisk >= t.diskGb * GiB
   )?.tier;
 }
 

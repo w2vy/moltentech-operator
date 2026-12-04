@@ -735,7 +735,7 @@ it declares, the run asks `Keep holding N back? [y/N]`. Enter lists every declar
 `y` keeps the hold-back, clamped to what is declared. `--hosts` cannot ask and keeps it.
 
 **Flux nodes you already run.** With a survey, each host first lists its VMs sized like a
-Flux node (not already a slot, not built by the hub) and asks which ones you want to keep.
+Flux node (not already a slot, not built by the hub; a squeezed VM counts, e.g. a 7424 MB cumulus) and asks which ones you want to keep.
 Each one you pick is placed on a slot: give it the WAN IP and API port it already answers on,
 and the toolkit asks the node's FluxOS on that WAN address (`/daemon/getfluxnodestatus`) to
 pre-fill the tier and collateral. The slot is written with `existingVm` in
