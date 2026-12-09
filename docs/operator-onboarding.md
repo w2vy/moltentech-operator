@@ -1045,7 +1045,7 @@ readable inside the agent container.
 - Omit optional fields like `vlan`/`rateLimit` rather than setting them `null`.
 - `vlan` (1–4094): Proxmox tags the node's network card with it (`net0 …,tag=N`); the node sees
   untagged traffic, so never also set a VLAN inside it. The bridge must be VLAN-aware. Agent
-  0.11.105 or newer. Setup: [Nodes on a VLAN](adding-a-proxmox-host.md#1v-nodes-on-a-vlan-optional).
+  0.11.106 or newer (0.11.105 refuses every build). Setup: [Nodes on a VLAN](adding-a-proxmox-host.md#1v-nodes-on-a-vlan-optional).
   `dns1`/`dns2` default to `8.8.8.8`/`1.1.1.1`.
 
 The agent asserts this to FH (`PUT /api/agent/inventory`) on startup and each heartbeat,
@@ -1475,6 +1475,9 @@ notification settings, the critical email and the wall status board are all in
 - **Customer cancel/refund**: cancellation is free during the trial; afterward you are
   merchant of record — card refunds/disputes are handled in your Stripe dashboard; a FLUX
   payment went straight to your address, so any refund is a FLUX send from you.
+- **Rebuild a Foundation slot**: it has no **Rebuild** button. **Park** it, then **Return to
+  sale**. The next Foundation node can take a while to arrive: it waits until spare collateral
+  finishes cooling down.
 
 ### Retiring a host
 

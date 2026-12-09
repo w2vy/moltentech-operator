@@ -20,9 +20,9 @@ The last block of the output is the bottom line, **PASS** / **PASS WITH CONDITIO
 run's saved files (`verdicts`, `n`, `fill-*/stats`, `fill-*/perf`).
 
 EPS and MB/s are reported as the drop from the first step, never against Flux's floors. They are not Flux benchmark
-numbers: sysbench here runs at Flux's settings (`--cpu-max-prime=60000`), but on pve25
-it read ~15% under what the Flux benchmark reported for a real nimbus on that same
-host, and no `dd` flag set matches Flux's `ddwrite`.
+numbers: sysbench here runs at Flux's settings (`--cpu-max-prime=60000`), but on one host
+it read under what the Flux benchmark reported for a real nimbus and on another it matched,
+and no `dd` flag set matches Flux's `ddwrite`.
 
 `--fill max` (the default) has each VM use all its memory; when that FAILs the ramp runs
 again at 90%. On pve25 (i7-4770, 32 GB), one nimbus at 31744 MB with the disk busy: all
