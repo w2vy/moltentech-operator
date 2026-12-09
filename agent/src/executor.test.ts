@@ -100,6 +100,25 @@ test("a slot's VLAN is tagged by Proxmox on the NIC, never inside the guest", ()
   assert.equal(plain.network.vlan, undefined);
 });
 
+test("⭐ a locked console is console_login: false; a hash is written as given (DG-0004, 2026-12-09)", () => {
+  type Sys = { nodes: Array<{ system: Record<string, unknown> }> };
+  const systemOf = (consoleHash: string): Record<string, unknown> => {
+    const c = { host: { ...host, consoleHash } } as unknown as AgentConfig;
+    const node = (safeLoad(buildProvisionYaml(jobWith(PLAIN_NODE_CONFIG), c)) as Sys).nodes[0];
+    assert.ok(node, "generated YAML has no nodes[0]");
+    return node.system;
+  };
+  for (const locked of ["!", "*", ""]) {
+    const sys = systemOf(locked);
+    assert.equal(sys.console_login, false, `consoleHash ${JSON.stringify(locked)}`);
+    assert.equal(sys.hashed_console, undefined, `consoleHash ${JSON.stringify(locked)}`);
+  }
+  const hash = "$y$j9T$abcdefghijklmnop$0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef";
+  const sys = systemOf(hash);
+  assert.equal(sys.hashed_console, hash);
+  assert.equal(sys.console_login, undefined);
+});
+
 // The stamp is multi-line by design and carries `#`, `:` and a `--- signed ---` line that a
 // later build puts a signed record under. PyYAML must hand arcane-mage back the exact bytes:
 // a signature verified over a reflowed description would fail with nothing pointing at YAML.

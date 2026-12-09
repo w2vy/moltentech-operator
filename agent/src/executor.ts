@@ -145,7 +145,12 @@ export function buildProvisionYaml(job: Job, cfg: AgentConfig, vmIdOverride?: nu
 
   L.push("    system:");
   L.push(`      hostname: ${yamlStr(slot.vmName)}`);
-  L.push(`      hashed_console: ${yamlStr(h.consoleHash)}`);
+  // A crypt(3) hash sets the console password. Anything else (`!`, the agent's "locked"
+  // default, or empty) is a node with no console login, said as arcane-mage asks:
+  // `console_login: false`. Since RunOnFlux/arcane-mage#39 a `hashed_console: '!'` reads
+  // as "no password given" and the provision is refused (DG-0004, 2026-12-09).
+  if (/^\$/.test(h.consoleHash ?? "")) L.push(`      hashed_console: ${yamlStr(h.consoleHash)}`);
+  else L.push("      console_login: false");
   if (h.sshPubkey) L.push(`      ssh_pubkey: ${yamlStr(h.sshPubkey)}`);
 
   L.push("    network:");
