@@ -138,6 +138,10 @@ export function buildProvisionYaml(job: Job, cfg: AgentConfig, vmIdOverride?: nu
   if (memoryMb != null) L.push(`      memory_mb: ${memoryMb}`);
   if (slot.cpuLimit != null) L.push(`      cpu_limit: ${slot.cpuLimit}`);
   if (slot.networkLimit != null) L.push(`      network_limit: ${slot.networkLimit}`);
+  // Proxmox tags the NIC (`net0` `tag=`); the guest never sees the VLAN. Never also write
+  // `network.vlan`: arcane-mage refuses both, since every frame would be tagged twice.
+  // In-guest tagging left GCNLab's ion8 node with no network (DG-0003, 2026-12-09).
+  if (slot.vlan != null) L.push(`      vlan_tag: ${slot.vlan}`);
 
   L.push("    system:");
   L.push(`      hostname: ${yamlStr(slot.vmName)}`);
@@ -152,7 +156,6 @@ export function buildProvisionYaml(job: Job, cfg: AgentConfig, vmIdOverride?: nu
   L.push("        dns:");
   L.push(`          - ${yamlStr(slot.dns1)}`);
   L.push(`          - ${yamlStr(slot.dns2)}`);
-  if (slot.vlan != null) L.push(`      vlan: ${slot.vlan}`);
   if (slot.rateLimit != null) L.push(`      rate_limit: ${slot.rateLimit}`);
 
   L.push("    fluxnode:");
