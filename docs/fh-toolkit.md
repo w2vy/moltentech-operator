@@ -1219,8 +1219,8 @@ memory decides the word:
 ```
 
 EPS and MB/s are each step's lowest VM (per tier), shown for the first and the last step
-with the drop between them. They are **not** compared with Flux's floors: sysbench read
-~15% under Flux's own EPS on the same host, and no `dd` setting matches `ddwrite` (pve30
+with the drop between them. They are **not** compared with Flux's floors: sysbench has
+read under Flux's own EPS on one host and matched it on another, and no `dd` setting matches `ddwrite` (pve30
 above: burn's 21 MB/s with both VMs writing at once, Flux's real `ddwrite` median 241).
 Burn cannot say which benchmark will pass; Flux can benchmark every node behind a WAN at
 the same moment, so a big drop is worth watching. `burn-host.sh --summarize

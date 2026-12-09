@@ -153,8 +153,8 @@ The pool then spans both drives: if either fails, every node on it is lost.
 
 ## 1v. Nodes on a VLAN (optional)
 
-For nodes that sit on a VLAN rather than on the host's own network. Needs fh-agent 0.11.105 or
-newer.
+For nodes that sit on a VLAN rather than on the host's own network. Needs fh-agent 0.11.106 or
+newer (0.11.105 refuses every build).
 
 **How it works.** A slot with `"vlan": 30` gets a node whose network card Proxmox tags with VLAN 30
 (`net0 …,tag=30`). The node itself sees plain, untagged traffic and knows nothing of the VLAN.
@@ -300,6 +300,10 @@ per-host setting and must have the same name on every host, normally `local`.
 Keep these lines for as long as the host has nodes. Without them its teardowns fail, with a message
 naming the lines.
 
+**`root@pam` with two-factor login (TOTP).** The toolkit cannot log in to create the token, so it
+prints the `pveum` commands instead. Run them on the host as root, then run
+`fh-toolkit proxmox --host pve2` again and answer **y** to "already have a token".
+
 ## 4c. A second cluster: a login per member
 
 For a cluster your agent does not reach yet, often at another site. Each member is added like a
@@ -317,7 +321,9 @@ works:
 
 Only the agent's calls to Proxmox cross the tunnel. Everything else stays at the remote site:
 
-- Each host downloads its own FluxLive ISO (about 3 GB) over its own internet connection.
+- Each host downloads its own FluxLive ISO (about 3 GB) over its own internet connection. Or
+  make a shared storage (NFS, for example) every member's `storageIso`: the first host downloads
+  the ISO and the others find it current. Useful when the hosts have small OS disks.
 - The nodes use the remote site's internet, so each slot's `ipAddress` is **that site's** public
   IP, and the remote router must allow UPnP or forward the nodes' ports.
 
@@ -367,6 +373,13 @@ fh-agent logs                     # "own Proxmox endpoint for RB1 …" and "… 
 agent reaches none of that cluster until it is back. A routed site-to-site tunnel, or a tunnel to
 each member, with each member's lines on its own address, avoids that. With a routed tunnel, use
 each member's own URL in place of the shared one in the `--url` above.
+
+**The import storage.** `local` must take imports here too. Run this once, on any member: it
+applies to the whole cluster. Without it, provisioning fails with nothing in the agent log.
+
+```bash
+pvesm set local --content iso,vztmpl,backup,import
+```
 
 Everything else is as for a standalone host: keep the lines while the host has nodes, and in
 step 6 each member is its own inventory entry.
@@ -508,6 +521,8 @@ A tier you have never sold also needs a price: `fh-toolkit stripe --price <tier>
 | A teardown succeeds with `VM '…' not found`, and the slot is in maintenance | The VM was already gone. Check that, then **Return to sale** on My Fleet. |
 | `fh-agent doctor` says `ENOTFOUND` for a host name the running agent reaches | Wrapper older than v12: `fh-toolkit --update-wrapper`. Or use the IP. |
 | `fh-agent doctor` dies with `ENOENT … inventory.json` while the running agent is fine | `doctor` sees only `data/`. Move the inventory to `data/inventory.json`, mount `./data:/data:ro` in `compose.yaml`, set `AGENT_INVENTORY_PATH=/data/inventory.json` in `.env.operator`, then `fh-agent restart`. |
+| Every `fh-toolkit proxmox --host …` check fails with `proxmox 595` | A cluster member is switched off. Answer `skip` (or pass `--yes`) until it is back. |
+| A job fails and the agent log gives no reason | `fh-toolkit diagnose`. |
 | `fh-agent doctor` fails on the ISO of a host you just added | The first copy is still downloading (about 3 GB). Run it again once the log shows it landed. |
 | `doctor`: `HOST_PROXMOX_UNUSED` | Normal between 4s and 6. After 6, the name in the lines does not match a `nodeName`. |
 | `pvecm add` refuses: guests exist | Step 3's check. Move or remove every VM and container on the new host. |
