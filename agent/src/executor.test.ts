@@ -84,6 +84,22 @@ function hypervisorOf(yaml: string): Record<string, unknown> {
   return node.hypervisor;
 }
 
+test("a slot's VLAN is tagged by Proxmox on the NIC, never inside the guest", () => {
+  type Node = { hypervisor: Record<string, unknown>; network: Record<string, unknown> };
+  const nodeOf = (job: Job): Node => {
+    const node = (safeLoad(buildProvisionYaml(job, cfg)) as { nodes: Node[] }).nodes[0];
+    assert.ok(node, "generated YAML has no nodes[0]");
+    return node;
+  };
+  const tagged = nodeOf(jobWith(PLAIN_NODE_CONFIG));
+  assert.equal(tagged.hypervisor.vlan_tag, 186);
+  assert.equal(tagged.network.vlan, undefined);
+
+  const plain = nodeOf(jobWith(PLAIN_NODE_CONFIG, { vlan: null }));
+  assert.equal(plain.hypervisor.vlan_tag, undefined);
+  assert.equal(plain.network.vlan, undefined);
+});
+
 // The stamp is multi-line by design and carries `#`, `:` and a `--- signed ---` line that a
 // later build puts a signed record under. PyYAML must hand arcane-mage back the exact bytes:
 // a signature verified over a reflowed description would fail with nothing pointing at YAML.
