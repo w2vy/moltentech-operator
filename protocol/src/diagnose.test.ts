@@ -245,12 +245,25 @@ test("an ordinary long setting off the list is redacted but cannot stop the bund
 test("the survey and inventory carry only their named fields", () => {
   const storages = { prox02: [{ ...STORAGE, extra: "no" }] };
   const inventoryText = JSON.stringify([
-    { name: "prox02", storageImages: "local-lvm", apiToken: "no", slots: [{ vmName: "bz-1", tier: "cumulus", lanIp: "10.0.0.9/24", storagePool: "ssd", identityKey: "no" }] },
+    {
+      name: "prox02",
+      apiUrl: "https://10.0.0.5:8006",
+      storageImages: "local-lvm",
+      vmMemoryMb: { cumulus: 7680 },
+      apiToken: "no",
+      slots: [{ vmName: "bz-1", tier: "cumulus", lanIp: "10.0.0.9/24", vlan: 30, storagePool: "ssd", identityKey: "no" }],
+    },
   ]);
   const { bundle } = buildBundle(base({ survey: { ...survey, storages }, inventoryText }));
   assert.ok(!JSON.stringify(bundle.proxmox).includes("extra"));
   assert.deepEqual(bundle.inventory, [
-    { name: "prox02", storageImages: "local-lvm", slots: [{ vmName: "bz-1", tier: "cumulus", lanIp: "10.0.0.9/24", storagePool: "ssd" }] },
+    {
+      name: "prox02",
+      apiUrl: "https://10.0.0.5:8006",
+      storageImages: "local-lvm",
+      vmMemoryMb: { cumulus: 7680 },
+      slots: [{ vmName: "bz-1", tier: "cumulus", lanIp: "10.0.0.9/24", vlan: 30, storagePool: "ssd" }],
+    },
   ]);
 });
 

@@ -383,7 +383,12 @@ const TRANSIENT = [
 ];
 
 /** Failures where a retry provably cannot help. */
-const PERMANENT = [/already exists on node/i, /Unable to generate vm config/i];
+/**
+ * `Storage type missing on hypervisor`: a storage the YAML names lacks the content type it
+ * is used for (most often `local` without Import). Only the operator's Proxmox edit fixes
+ * it, so a retry fails the same way; it was `unknown` until GCNLab's ion8 build 2026-12-09.
+ */
+const PERMANENT = [/already exists on node/i, /Unable to generate vm config/i, /Storage type missing on hypervisor/i];
 
 /**
  * Classify a failed arcane-mage run for MT's retry queue.

@@ -317,6 +317,11 @@ test("classify: a name collision is permanent", () => {
   assert.equal(classifyAmFailure(amRun(["Unable to generate vm config"])), "permanent");
 });
 
+test("classify: a storage without the content type it is used for is permanent", () => {
+  // GCNLab ion8 2026-12-09: `local` lacked Import. Only a Proxmox edit fixes it.
+  assert.equal(classifyAmFailure(amRun(["Storage type missing on hypervisor"])), "permanent");
+});
+
 test("classify: permanent wins over transient when both appear", () => {
   // A run can trip several steps; the permanent one decides, because retrying
   // cannot clear it no matter how transient its neighbour was.
