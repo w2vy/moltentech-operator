@@ -17,6 +17,7 @@ was destroyed.
 | | Step | Where | Standalone | Cluster |
 |---|---|---|---|---|
 | 1 | [Install Proxmox](#1-install-proxmox) | new host | yes | yes |
+| 1v | [Nodes on a VLAN](#1v-nodes-on-a-vlan-optional) (optional) | new host | if its nodes use a VLAN | if its nodes use a VLAN |
 | 2 | [Create the cluster](#2-create-the-cluster-first-time-only) (first time only) | existing host | — | yes |
 | 3 | [Check and burn in the host](#3-check-and-burn-in-the-host) | agent host → new host | yes | yes |
 | 4 | [Join the cluster](#4-join-the-cluster) | new host | — | yes |
@@ -78,7 +79,7 @@ always-on Linux box, fixes that.
 1. In the BIOS, turn on virtualization (VT-x/AMD-V) and power-on after an AC loss.
 2. Install Proxmox VE with the final hostname and a static IP.
 3. Give it the bridge your nodes use (normally `vmbr0`). Nodes on a VLAN need a VLAN-aware
-   bridge that carries it.
+   bridge that carries it: [Nodes on a VLAN](#1v-nodes-on-a-vlan-optional).
 4. Update it and reboot:
    ```bash
    apt update && apt full-upgrade
@@ -149,6 +150,54 @@ lvextend -l +100%FREE pve/data /dev/disk/by-id/<disk>
 ```
 
 The pool then spans both drives: if either fails, every node on it is lost.
+
+## 1v. Nodes on a VLAN (optional)
+
+For nodes that sit on a VLAN rather than on the host's own network. Needs fh-agent 0.11.105 or
+newer.
+
+**How it works.** A slot with `"vlan": 30` gets a node whose network card Proxmox tags with VLAN 30
+(`net0 …,tag=30`). The node itself sees plain, untagged traffic and knows nothing of the VLAN.
+
+**The host.** The bridge must be VLAN-aware, and the switch port the host is on must carry the
+VLAN tagged. In `/etc/network/interfaces`:
+
+```
+auto vmbr0
+iface vmbr0 inet static
+        address 192.168.1.12/24
+        gateway 192.168.1.1
+        bridge-ports nic0
+        bridge-stp off
+        bridge-fd 0
+        bridge-vlan-aware yes
+        bridge-vids 2-4094
+```
+
+Apply it with `ifreload -a`, then check:
+
+```bash
+grep -A8 'iface vmbr0' /etc/network/interfaces | grep vlan-aware   # "bridge-vlan-aware yes"
+```
+
+**The inventory** (step 6). Add `"vlan"` to each slot on the VLAN, with `lanIp` and `gateway` on
+that VLAN's subnet. `fh-toolkit init` and `fh-toolkit inventory` do not ask for it, so add it by
+hand:
+
+```json
+{ "vmName": "mt-you-n3", "tier": "stratus", "ipAddress": "203.0.113.52",
+  "lanIp": "192.168.30.181/24", "gateway": "192.168.30.1", "apiPort": 16187,
+  "network": "vmbr0", "storagePool": "local-lvm", "vlan": 30 }
+```
+
+⚠️ **Do not also set a VLAN inside the node.** Every frame is then tagged twice and the node has no
+network: it sits on "Loading system state".
+
+**Check** once a node is built, on its host:
+
+```bash
+qm config <vmid> | grep ^net0     # ends in ",tag=30"
+```
 
 ## 2. Create the cluster (first time only)
 
@@ -257,8 +306,22 @@ For a cluster your agent does not reach yet, often at another site. Each member 
 standalone host, with its own three lines: the agent finds a host's endpoint by its node name,
 not by its cluster. Steps 1 and 3 still apply to each member; skip 2 and 4.
 
-**Reaching it from another site.** Use a WireGuard tunnel from the agent host to one member, and
-put the tunnel IP in the URL. Do not open 8006 to the internet. Check from the agent host:
+**Reaching it from another site.** Use WireGuard. Do not open 8006 to the internet. Either way
+works:
+
+- **A tunnel to one member.** Put the tunnel IP in every member's URL (the example below, `10.9.0.2`).
+  Simple, but one way in: see the warning at the end of this section.
+- **A site-to-site tunnel that routes the remote LAN.** Each member keeps its own LAN address in its
+  URL (`https://192.168.7.11:8006`, `https://192.168.7.12:8006`, …), so one member down does not cut
+  off the others. The agent host needs a route to that LAN through the tunnel.
+
+Only the agent's calls to Proxmox cross the tunnel. Everything else stays at the remote site:
+
+- Each host downloads its own FluxLive ISO (about 3 GB) over its own internet connection.
+- The nodes use the remote site's internet, so each slot's `ipAddress` is **that site's** public
+  IP, and the remote router must allow UPnP or forward the nodes' ports.
+
+Check from the agent host, for each member's URL:
 
 ```sh
 curl -k https://10.9.0.2:8006     # any HTTP answer is fine; a timeout is not
@@ -301,8 +364,9 @@ fh-agent logs                     # "own Proxmox endpoint for RB1 …" and "… 
 ```
 
 ⚠️ **One URL means one way in.** If the member behind `10.9.0.2` is down, or the tunnel is, the
-agent reaches none of that cluster until it is back. A tunnel to each member, with each member's
-lines on its own tunnel IP, avoids that.
+agent reaches none of that cluster until it is back. A routed site-to-site tunnel, or a tunnel to
+each member, with each member's lines on its own address, avoids that. With a routed tunnel, use
+each member's own URL in place of the shared one in the `--url` above.
 
 Everything else is as for a standalone host: keep the lines while the host has nodes, and in
 step 6 each member is its own inventory entry.
@@ -361,6 +425,7 @@ Add the host to `data/inventory.json`:
 - `apiUrl` is for reading only. The agent never connects to it.
 - `vmName` is new, and starts with your VM name prefix.
 - Each `ipAddress` + `apiPort` pair is used once. `lanIp` needs its `/24`.
+- Nodes on a VLAN: add `"vlan"` to each slot, see [Nodes on a VLAN](#1v-nodes-on-a-vlan-optional).
 - Every field: [Step 5 of onboarding](operator-onboarding.md#step-5--declare-your-inventory-no-db-hand-edits).
 
 ```sh
