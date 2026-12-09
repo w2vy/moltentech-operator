@@ -255,8 +255,10 @@ export type LogsState =
   | { status: "missing" }
   | { status: "read"; text: string };
 
-const HOST_FIELDS = ["name", "nodeName", "network", "storageImages", "storageIso", "storageImport"];
-const SLOT_FIELDS = ["vmName", "tier", "ipAddress", "lanIp", "gateway", "apiPort", "network", "storagePool"];
+// A field left off these lists is invisible to the AI, which then reads its absence as a
+// fact: DG-0003 (2026-12-09) said a VLAN slot had "no VLAN tag" because `vlan` was not here.
+const HOST_FIELDS = ["name", "nodeName", "apiUrl", "network", "storageImages", "storageIso", "storageImport", "vmMemoryMb"];
+const SLOT_FIELDS = ["vmName", "tier", "ipAddress", "lanIp", "gateway", "apiPort", "network", "vlan", "storagePool"];
 
 type Row = Record<string, unknown>;
 
