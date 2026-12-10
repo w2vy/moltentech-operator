@@ -13,9 +13,9 @@
  *   2. KSM held on, KSM_THRES_COEF=50 (2+ VMs only — one VM has nothing to share)
  *   3. ≥4 GB of swap on a disk the VMs do not benchmark on; a thin volume in the VM pool
  *      is the fallback (it drags ddwrite at boot peaks). Required for ONE VM: pve50's
- *      first boot was OOM-killed with zram alone. Not a spinning disk: on pve31 (12-10)
- *      swapping to its HDD boot disk dragged the VM disk to 143 MB/s while memory filled,
- *      under the 180 floor; 4 GB of SSD swap ahead of it gave 258.
+ *      first boot was OOM-killed with zram alone. Swap only on a spinning disk is a WARN,
+ *      not a TODO: zram takes nearly all of it (pve31, 12-10: the HDD swap carried ~no
+ *      traffic in six burns, and the one low disk reading did not repeat).
  *   4. smaller VMs (`vmMemoryMb`) — last, because it spends the RAM check's margin; and when
  *      even the smallest sizes leave the host under ~200 MB (pve50 runs at 255), too many VMs.
  * On ZFS a step 0 comes first: cap the ARC, which otherwise takes up to half the RAM.
@@ -485,8 +485,7 @@ elif [ "$pool_mb" -ge "$min_mb" ] && [ "$hdd_mb" -gt 0 ] && [ "$pool_prio" -le "
 elif [ "$pool_mb" -ge "$min_mb" ]; then
   say WARN "3. Disk swap: $disk_mb MB on $swap_on - the VM disk. If benchmarks fail on ddwrite, move swap to a small SSD/NVMe of its own (an M.2 PCIe card works)."
 elif [ "$hdd_mb" -ge "$min_mb" ]; then
-  say TODO "3. Disk swap: $hdd_mb MB on $swap_on - a spinning disk. Swapping to it drags the VM disk's ddwrite under the floor while memory is full (pve31: 143 MB/s; 258 with 4 GB of SSD swap ahead of it). Add 4 GB of SSD swap at pri=10; the HDD's stays as overflow:"
-  swap_fix
+  say WARN "3. Disk swap: $hdd_mb MB on $swap_on - a spinning disk. If benchmarks fail on ddwrite while the host swaps, add 4 GB of SSD swap at pri=10 (a separate SSD, or a thin volume in the VM pool); the HDD's stays as overflow."
 else
   if [ -n "$pool_disks" ]; then where="VM disk: $pool_disks"; else where="VM storage '$POOLS'"; fi
   say TODO "3. Disk swap: $disk_mb MB - want ${DISK_SWAP_MIN_MB} MB or more, on a disk the VMs do not use ($need). $where."

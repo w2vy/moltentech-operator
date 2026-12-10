@@ -12,8 +12,8 @@
 # writes collide on a real host), then all run a CPU test and a disk test at the same
 # moment. The host is sampled throughout.
 #
-# The verdict is about the HOST surviving, plus one score check: a VM's disk write under
-# its tier's Flux ddwrite floor is a FAIL (the bottom line below). Each ramp's memory verdict:
+# The verdict is about the HOST surviving; a VM's disk write under its tier's Flux ddwrite
+# floor is a condition to re-burn (the bottom line below). Each ramp's memory verdict:
 #   FAIL  kernel OOM / hung task / I/O error; a burn VM stops or its guest agent goes
 #         silent; the host stalls (a 1-s sample > 6 s late); MemAvailable < 200 MB with
 #         < 512 MB swap free; memory pressure (full) > 40% — thrashing
@@ -41,18 +41,18 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 # ── the bottom line ────────────────────────────────────────────────────────────────
-# One word, then one line per thing burn MEASURED. Memory and disk decide the word. EPS is
-# shown only as the drop from the first step (sysbench read ~15% low on pve25). Disk MB/s
-# is also checked against the tier's Flux ddwrite floor (DISK_FLOOR): a host whose node
-# disk writes under it, with memory free or while memory fills, fails Flux's benchmark the
-# same way (pve31 12-10: 143 MB/s while swapping to an HDD, 258 with 4 G swap on the SSD).
-# Built only from what a run saved in its directory, so `--summarize <run dir>` reprints
-# any past run's verdict (and the tests drive it that way).
+# One word, then one line per thing burn MEASURED. Memory decides FAIL. EPS is shown only
+# as the drop from the first step (sysbench read ~15% low on pve25). Disk MB/s is also
+# checked against the tier's Flux ddwrite floor (DISK_FLOOR); under it is a CONDITION, not
+# a FAIL: burn's dd is not Flux's ddwrite, and one low reading can be a passing slowdown
+# (pve31 12-10: 143 MB/s once, then 251-258 in five more burns, HDD swap or SSD swap alike).
+# So it says burn again, names the likely cause if it repeats, and that Flux's own benchmark
+# is the real test. Built only from what a run saved in its directory, so
+# `--summarize <run dir>` reprints any past run's verdict (and the tests drive it that way).
 #   PASS                  memory OK, disk at or over the floor
-#   PASS WITH CONDITIONS  memory WARN — each marginal reading is named; watch the nodes'
-#                         Flux benchmarks closely
-#   FAIL                  the full fill FAILed, or a disk line is under the tier's floor —
-#                         onboarding Step 0.7: do not build yet
+#   PASS WITH CONDITIONS  memory WARN, or a disk line under the floor — each marginal
+#                         reading is named; watch the nodes' Flux benchmarks closely
+#   FAIL                  the full fill FAILed — onboarding Step 0.7: do not build yet
 #   NO VERDICT            the burn could not run (a VM could not be created or started)
 # Flux's ddwrite floor per tier, MB/s (the hub's tiers.ts).
 DISK_FLOOR="cumulus=180 nimbus=180 stratus=400"
@@ -124,19 +124,25 @@ bottom_line() {  # bottom_line <run dir>
   fi
 
   case $st1 in FAIL) overall=FAIL ;; WARN) overall="PASS WITH CONDITIONS" ;; *) overall=PASS ;; esac
-  [ -n "$disk_low$fill_low" ] && overall=FAIL
+  local cause=""
+  if [ -n "$disk_low" ]; then
+    cause="the node disk or its SATA link (cat /sys/class/ata_link/*/sata_spd should show 6.0 Gbps)"
+  elif [ -n "$fill_low" ]; then
+    cause="host swap is slowing the node disk (Step 0.6 step 3: 4 GB of swap on an SSD at pri=10)"
+  fi
+  [ -n "$cause" ] && [ "$overall" = PASS ] && overall="PASS WITH CONDITIONS"
   echo "════ fh-burner verdict for $(hostname): $overall ════"
   for line in "${lines[@]}"; do echo "  $line"; done
-  [ "$overall" = "PASS WITH CONDITIONS" ] && echo "  do: build, and watch each node's first Flux benchmarks closely"
-  local dn="do: do not build yet — "
   if [ "$st1" = FAIL ]; then
-    echo "  ${dn}add the Step 0.6 fixes host-check lists, then burn again"; dn="    and "
+    echo "  do: do not build yet — add the Step 0.6 fixes host-check lists, then burn again"
     [ ${#vs[@]} -gt 1 ] && [ "$stL" = FAIL ] && echo "      90% fill FAILs too: take a slot off, or add RAM"
-  fi
-  if [ -n "$disk_low" ]; then
-    echo "  ${dn}the node disk writes under the floor with memory free: check its SATA link (cat /sys/class/ata_link/*/sata_spd shows 6.0 Gbps?) or the disk, then burn again"
-  elif [ -n "$fill_low" ]; then
-    echo "  ${dn}host swap is slowing the node disk: put 4 GB of swap on the SSD pool at pri=10 (Step 0.6 step 3), then burn again"
+    [ -n "$cause" ] && echo "      a disk reading was under the floor too; if it stays low after the fixes: $cause"
+  elif [ -n "$cause" ]; then
+    echo "  do: burn again — one low disk reading can be a passing slowdown (pve31: 143 once, then 251-258 five times)"
+    echo "      if it repeats: $cause"
+    echo "      Flux's own benchmark is the real test: build, and watch each node's first benchmarks closely"
+  elif [ "$overall" = "PASS WITH CONDITIONS" ]; then
+    echo "  do: build, and watch each node's first Flux benchmarks closely"
   fi
   echo "  results: $run"
 }

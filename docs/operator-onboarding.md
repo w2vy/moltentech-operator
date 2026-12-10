@@ -380,14 +380,15 @@ its own.
    echo 'LABEL=fhswap none swap sw,pri=10 0 0' >> /etc/fstab
    swapon -a && swapon --show
    ```
-   A separate boot disk with the installer's swap on it counts **only if it is an SSD**. Swap on
-   a spinning boot disk is too slow: on pve31 (one Cumulus on 8 GB, HDD boot) the VM disk wrote
-   143 MB/s while memory filled, under the 180 floor; with 4 GB of SSD swap ahead of the HDD's
-   it wrote 258. Add the SSD swap at `pri=10` and leave the HDD's as overflow (`pri=-1`). The
-   Proxmox installer puts swap on the boot disk — on a one-disk box, that is the VM disk.
+   A separate boot disk with the installer's swap on it also counts. If it is an HDD,
+   `host-check` says `WARN`: with zram in front it carries little (pve31, one Cumulus on 8 GB,
+   HDD boot: no low disk reading that repeated in six burns), but if benchmarks fail on `ddwrite`
+   while the host swaps, add 4 GB of SSD swap at `pri=10` and leave the HDD's as overflow
+   (`pri=-1`). The Proxmox installer puts swap on the boot disk — on a one-disk box, that is the
+   VM disk.
 
-   **Fallback (and the fix for an HDD-boot host): a thin volume in the VM pool.**
-   It works, but swapping at a boot peak drags `ddwrite` — far less than swapping to an HDD. The first boot downloads the chain and briefly uses nearly all of the VM's RAM; on a
+   **Fallback: a thin volume in the VM pool.**
+   It works, but swapping at a boot peak drags `ddwrite`. The first boot downloads the chain and briefly uses nearly all of the VM's RAM; on a
    32 GB host with only zram the host killed the VM 6 minutes in. With 4 GB of SSD swap it
    came through (low point 58 MB free, then the guest gave back ~20 GB). A thin volume in
    the VM pool works — keep the pool's volumes within its size (a 440 GB node disk + 4 GB
@@ -427,14 +428,14 @@ It takes about 3 minutes per VM, never asks anything, and removes its VMs at the
   disk (90% fill): 300 MB/s per VM with 1 running
   disk while memory filled (90% fill): 120 MB/s per VM with 1 running — under the nimbus floor 180
   do: do not build yet — add the Step 0.6 fixes host-check lists, then burn again
-      and host swap is slowing the node disk: put 4 GB of swap on the SSD pool at pri=10 (Step 0.6 step 3), then burn again
+      a disk reading was under the floor too; if it stays low after the fixes: host swap is slowing the node disk (Step 0.6 step 3: 4 GB of swap on an SSD at pri=10)
 ```
 
 | Verdict | What to do |
 |---|---|
 | `PASS` | Build the nodes. |
-| `PASS WITH CONDITIONS` | The host holds, at its edge: the memory line names what was marginal (under 1 GB free, swapped out, pressure over 5%). Build the nodes, do any of 0.6 still missing — `host-check` lists them — and watch each node's first Flux benchmarks closely. |
-| `FAIL` | Do not build yet. Either the host ran out of memory, stalled or thrashed (the `FATAL` lines above the verdict say which) — do the 0.6 steps it is missing; for ONE VM on a host its size, the disk swap (step 3) is what turns an OOM kill into a pass — or a disk line is `under the <tier> floor` (cumulus/nimbus 180, stratus 400 MB/s), which fails Flux's `ddwrite` the same way: low only while memory filled = swap on a slow disk (step 3: SSD swap); low with memory free = the disk or its SATA link. Fix it and burn again. |
+| `PASS WITH CONDITIONS` | The host holds, at its edge: the memory line names what was marginal (under 1 GB free, swapped out, pressure over 5%), and a disk line marked `under the <tier> floor` (cumulus/nimbus 180, stratus 400 MB/s) says to burn again first — one low reading can be a passing slowdown; if it repeats, low only while memory filled = host swap (0.6 step 3), low with memory free = the disk or its SATA link. Build the nodes, do any of 0.6 still missing — `host-check` lists them — and watch each node's first Flux benchmarks closely: they are the real test. |
+| `FAIL` | Do not build yet. The host ran out of memory, stalled or thrashed (the `FATAL` lines above the verdict say which). Do the 0.6 steps it is missing — for ONE VM on a host its size, the disk swap (step 3) is what turns an OOM kill into a pass — and burn again. |
 | `NO VERDICT` | The burn could not run (a VM could not be created or started); the `why:` line says what. Fix it and burn again. |
 
 When the full fill FAILs, a second line shows the same ramp at 90% of each VM's memory:

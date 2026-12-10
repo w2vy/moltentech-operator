@@ -231,39 +231,45 @@ test("bottom line: PASS with memory OK and disk at or over the floor; EPS is onl
   assert.doesNotMatch(r.out, /floor|do:/);
 });
 
-test("bottom line: disk while memory filled under the tier floor is FAIL, and says put swap on the SSD (pve31, 12-10)", () => {
-  const hdd = savedRun([{ fill: "max", status: "WARN", stats: "59 12.08 1031", perf: "1 cumulus 334.93 249 143\n" }], 1);
-  assert.match(hdd.out, /verdict for .*: FAIL ════/);
-  assert.match(hdd.out, /disk: 249 MB\/s per VM with 1 running\n/);
-  assert.match(hdd.out, /disk while memory filled: 143 MB\/s per VM with 1 running — under the cumulus floor 180\n/);
-  assert.match(hdd.out, /do: do not build yet — host swap is slowing the node disk: put 4 GB of swap on the SSD pool at pri=10/);
-  assert.doesNotMatch(hdd.out, /watch each node|SATA link/);
+test("bottom line: disk while memory filled under the floor is a condition: burn again, swap if it repeats, Flux decides (pve31, 12-10)", () => {
+  const low = savedRun([{ fill: "max", status: "WARN", stats: "59 12.08 1031", perf: "1 cumulus 334.93 249 143\n" }], 1);
+  assert.match(low.out, /verdict for .*: PASS WITH CONDITIONS ════/);
+  assert.match(low.out, /disk: 249 MB\/s per VM with 1 running\n/);
+  assert.match(low.out, /disk while memory filled: 143 MB\/s per VM with 1 running — under the cumulus floor 180\n/);
+  assert.match(low.out, /do: burn again — one low disk reading can be a passing slowdown/);
+  assert.match(low.out, /\n {6}if it repeats: host swap is slowing the node disk \(Step 0\.6 step 3/);
+  assert.match(low.out, /\n {6}Flux's own benchmark is the real test: build, and watch each node's first benchmarks closely\n/);
+  assert.doesNotMatch(low.out, /do not build|SATA link|do: build/);
 
-  const ssd = savedRun([{ fill: "max", status: "WARN", stats: "109 11.55 1041", perf: "1 cumulus 335 268 258\n" }], 1);
-  assert.match(ssd.out, /verdict for .*: PASS WITH CONDITIONS ════/);
-  assert.doesNotMatch(ssd.out, /floor/);
+  const ok = savedRun([{ fill: "max", status: "WARN", stats: "109 11.55 1041", perf: "1 cumulus 335 268 258\n" }], 1);
+  assert.match(ok.out, /verdict for .*: PASS WITH CONDITIONS ════/);
+  assert.match(ok.out, /do: build, and watch each node's first Flux benchmarks closely/);
+  assert.doesNotMatch(ok.out, /floor|burn again/);
 });
 
-test("bottom line: plain disk under the floor is FAIL and says check the SATA link; a middle step's low is named", () => {
+test("bottom line: plain disk under the floor with memory OK is a condition naming the SATA link; a middle step's low is named", () => {
   const r = savedRun([{ fill: "max", status: "OK", stats: "4000 0.00 0", perf: "1 cumulus 330 250 240\n2 cumulus 320 150 200\n3 cumulus 310 190 185\n" }], 3);
-  assert.match(r.out, /verdict for .*: FAIL ════/);
+  assert.match(r.out, /verdict for .*: PASS WITH CONDITIONS ════/);
   assert.match(r.out, /disk: 250 MB\/s per VM with 1 running, 190 with 3 \(-24%\) — under the cumulus floor 180 \(lowest 150 with 2 running\)\n/);
   assert.match(r.out, /disk while memory filled: 240 MB\/s per VM with 1 running, 185 with 3 \(-23%\)\n/);
-  assert.match(r.out, /do: do not build yet — the node disk writes under the floor with memory free: check its SATA link/);
-  assert.doesNotMatch(r.out, /swap on the SSD/);
+  assert.match(r.out, /do: burn again/);
+  assert.match(r.out, /if it repeats: the node disk or its SATA link/);
+  assert.doesNotMatch(r.out, /host swap/);
 });
 
-test("bottom line: stratus's floor is 400; a memory FAIL with a slow disk names both fixes", () => {
+test("bottom line: stratus's floor is 400; a memory FAIL stays FAIL and also names the slow disk", () => {
   const st = savedRun([{ fill: "max", status: "OK", stats: "20000 0.00 0", perf: "1 stratus 1600 350 420\n" }], 1);
-  assert.match(st.out, /verdict for .*: FAIL ════/);
+  assert.match(st.out, /verdict for .*: PASS WITH CONDITIONS ════/);
   assert.match(st.out, /disk: 350 MB\/s per VM with 1 running — under the stratus floor 400\n/);
 
   const both = savedRun([
     { fill: "max", status: "FAIL", abort: "host stalled 9 s" },
     { fill: "90", status: "WARN", stats: "800 4.00 900", perf: "1 nimbus 700 300 120\n" },
   ], 1);
+  assert.match(both.out, /verdict for .*: FAIL ════/);
   assert.match(both.out, /disk while memory filled \(90% fill\): 120 MB\/s per VM with 1 running — under the nimbus floor 180/);
-  assert.match(both.out, /do: do not build yet — add the Step 0.6 fixes host-check lists, then burn again\n {6}and host swap is slowing the node disk/);
+  assert.match(both.out, /do: do not build yet — add the Step 0.6 fixes host-check lists, then burn again\n {6}a disk reading was under the floor too; if it stays low after the fixes: host swap/);
+  assert.doesNotMatch(both.out, /burn again — one low/);
 });
 
 test("bottom line: a WARN is PASS WITH CONDITIONS naming each marginal reading, and says watch the benchmarks", () => {
