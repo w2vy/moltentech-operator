@@ -12,8 +12,8 @@
 # writes collide on a real host), then all run a CPU test and a disk test at the same
 # moment. The host is sampled throughout.
 #
-# The verdict is about the HOST surviving, not the scores (reported only as a drop from
-# the 1-VM step):
+# The verdict is about the HOST surviving, plus one score check: a VM's disk write under
+# its tier's Flux ddwrite floor is a FAIL (the bottom line below). Each ramp's memory verdict:
 #   FAIL  kernel OOM / hung task / I/O error; a burn VM stops or its guest agent goes
 #         silent; the host stalls (a 1-s sample > 6 s late); MemAvailable < 200 MB with
 #         < 512 MB swap free; memory pressure (full) > 40% — thrashing
@@ -41,18 +41,23 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 # ── the bottom line ────────────────────────────────────────────────────────────────
-# One word, then one line per thing burn MEASURED. Only memory decides the word: burn's
-# EPS and MB/s are not Flux's benchmark numbers (sysbench read ~15% low on pve25; no dd
-# flags match ddwrite), so they are shown as the drop from the first step, never against
-# Flux's floors. Built only from what a run saved in its directory, so
-# `--summarize <run dir>` reprints any past run's verdict (and the tests drive it that way).
-#   PASS                  memory OK
+# One word, then one line per thing burn MEASURED. Memory and disk decide the word. EPS is
+# shown only as the drop from the first step (sysbench read ~15% low on pve25). Disk MB/s
+# is also checked against the tier's Flux ddwrite floor (DISK_FLOOR): a host whose node
+# disk writes under it, with memory free or while memory fills, fails Flux's benchmark the
+# same way (pve31 12-10: 143 MB/s while swapping to an HDD, 258 with 4 G swap on the SSD).
+# Built only from what a run saved in its directory, so `--summarize <run dir>` reprints
+# any past run's verdict (and the tests drive it that way).
+#   PASS                  memory OK, disk at or over the floor
 #   PASS WITH CONDITIONS  memory WARN — each marginal reading is named; watch the nodes'
 #                         Flux benchmarks closely
-#   FAIL                  the full fill FAILed — onboarding Step 0.7: do not build yet
+#   FAIL                  the full fill FAILed, or a disk line is under the tier's floor —
+#                         onboarding Step 0.7: do not build yet
 #   NO VERDICT            the burn could not run (a VM could not be created or started)
+# Flux's ddwrite floor per tier, MB/s (the hub's tiers.ts).
+DISK_FLOOR="cumulus=180 nimbus=180 stratus=400"
 bottom_line() {  # bottom_line <run dir>
-  local run=$1 n st1 stL f first last pick overall lo pk out w line at pre=""
+  local run=$1 n st1 stL f first last pick overall lo pk out w line at pre="" disk_low="" fill_low=""
   local -a vs=() lines=()
   mapfile -t vs < "$run/verdicts"
   n=$(cat "$run/n" 2>/dev/null || echo "?")
@@ -85,33 +90,53 @@ bottom_line() {  # bottom_line <run dir>
   # Scores from the first ramp; after its FAIL, from the 90% re-run.
   pick=$first; [ "$st1" = FAIL ] && [ ${#vs[@]} -gt 1 ] && { pick=$last; pre=" ($(fillw "${pick%%|*}"))"; }
   if [ -s "$run/fill-${pick%%|*}/perf" ]; then
-    while IFS= read -r line; do lines+=("$line"); done < <(awk -v pre="$pre" '
+    while IFS= read -r line; do
+      case $line in
+        "#under disk") disk_low=1 ;;  "#under fill") fill_low=1 ;;  *) lines+=("$line") ;;
+      esac
+    done < <(awk -v pre="$pre" -v floors="$DISK_FLOOR" '
+      BEGIN { nf = split(floors, fs, " "); for (i = 1; i <= nf; i++) { split(fs[i], kv, "="); fl[kv[1]] = kv[2] + 0 } }
       # per metric and tier: the lowest VM at each step
       { k = $1 + 0; if (!(k in seen)) { seen[k] = 1; ks[++nk] = k }
         if (!($2 in tseen)) { tseen[$2] = 1; ts[++nt] = $2 }
         for (m = 3; m <= 5; m++) { if ($m == "-") continue; key = m SUBSEP $2 SUBSEP k
           if (!(key in lo) || $m + 0 < lo[key]) lo[key] = $m + 0 } }
-      function score(m, name, unit,   j, i, k, c, s, a, b, t) {
-        for (j = 1; j <= nt; j++) { c = 0
-          for (i = 1; i <= nk; i++) { k = ks[i]; if ((m SUBSEP ts[j] SUBSEP k) in lo) s[++c] = k }
+      # m 4 and 5 (disk MB/s) are also held to the tier floor: the slowest VM at ANY step.
+      function score(m, name, unit,   j, i, k, c, s, a, b, t, mn, mk) {
+        for (j = 1; j <= nt; j++) { c = 0; mn = -1
+          for (i = 1; i <= nk; i++) { k = ks[i]; if ((m SUBSEP ts[j] SUBSEP k) in lo) { s[++c] = k
+            if (mn < 0 || lo[m SUBSEP ts[j] SUBSEP k] < mn) { mn = lo[m SUBSEP ts[j] SUBSEP k]; mk = k } } }
           if (c == 0) continue
           a = lo[m SUBSEP ts[j] SUBSEP s[1]]; t = sprintf("%.0f %s per VM with %d running", a, unit, s[1])
+          b = a
           if (c > 1) { b = lo[m SUBSEP ts[j] SUBSEP s[c]]
             t = t sprintf(", %.0f with %d", b, s[c]); if (a > 0) t = t sprintf(" (%+.0f%%)", (b - a) * 100 / a) }
+          if (m >= 4 && (ts[j] in fl) && mn < fl[ts[j]]) {
+            t = t sprintf(" — under the %s floor %d", ts[j], fl[ts[j]])
+            if (mn < a && mn < b) t = t sprintf(" (lowest %.0f with %d running)", mn, mk)
+            under[m] = 1 }
           print name (nt > 1 ? " " ts[j] : "") pre ": " t }
       }
       END { for (i = 2; i <= nk; i++) { x = ks[i]; j = i - 1; while (j > 0 && ks[j] > x) { ks[j+1] = ks[j]; j-- } ks[j+1] = x }
-            score(3, "cpu", "EPS"); score(4, "disk", "MB/s"); score(5, "disk while memory filled", "MB/s") }' \
+            score(3, "cpu", "EPS"); score(4, "disk", "MB/s"); score(5, "disk while memory filled", "MB/s")
+            if (4 in under) print "#under disk"; if (5 in under) print "#under fill" }' \
       "$run/fill-${pick%%|*}/perf")
   fi
 
   case $st1 in FAIL) overall=FAIL ;; WARN) overall="PASS WITH CONDITIONS" ;; *) overall=PASS ;; esac
+  [ -n "$disk_low$fill_low" ] && overall=FAIL
   echo "════ fh-burner verdict for $(hostname): $overall ════"
   for line in "${lines[@]}"; do echo "  $line"; done
   [ "$overall" = "PASS WITH CONDITIONS" ] && echo "  do: build, and watch each node's first Flux benchmarks closely"
-  if [ "$overall" = FAIL ]; then
-    echo "  do: do not build yet — add the Step 0.6 fixes host-check lists, then burn again"
+  local dn="do: do not build yet — "
+  if [ "$st1" = FAIL ]; then
+    echo "  ${dn}add the Step 0.6 fixes host-check lists, then burn again"; dn="    and "
     [ ${#vs[@]} -gt 1 ] && [ "$stL" = FAIL ] && echo "      90% fill FAILs too: take a slot off, or add RAM"
+  fi
+  if [ -n "$disk_low" ]; then
+    echo "  ${dn}the node disk writes under the floor with memory free: check its SATA link (cat /sys/class/ata_link/*/sata_spd shows 6.0 Gbps?) or the disk, then burn again"
+  elif [ -n "$fill_low" ]; then
+    echo "  ${dn}host swap is slowing the node disk: put 4 GB of swap on the SSD pool at pri=10 (Step 0.6 step 3), then burn again"
   fi
   echo "  results: $run"
 }

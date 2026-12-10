@@ -1124,8 +1124,11 @@ step — `OK`, `TODO` (with the commands), `WARN` or `SKIP` — in the order of
 0. ZFS only: the ARC capped at 1 GB (ZFS otherwise caches in up to half the RAM)
 1. zram, 2 GB, priority above any disk swap
 2. KSM held on (`KSM_THRES_COEF=50`) — two or more VMs only
-3. at least 4 GB of swap on a disk the VMs do not use, named with its kind — `sda (HDD)`
-   (`WARN` when it is on the VM disk; `TODO` on a ZFS volume; required for one VM)
+3. at least 4 GB of swap on a disk the VMs do not use, named with its kind — `nvme0n1 (NVMe)`
+   (`WARN` when it is on the VM disk; `TODO` on a ZFS volume; required for one VM). `TODO`
+   when the only disk swap is on an HDD (pve31: VM disk 143 MB/s while memory filled; add
+   4 GB of SSD swap at `pri=10`, the HDD's stays as overflow), and when the VM pool's swap sits
+   at a lower priority than the HDD's
 4. smaller VMs (`vmMemoryMb`) — last, because it spends the RAM check's margin; or, when even
    the smallest sizes leave under ~200 MB, too many VMs for the RAM
 
@@ -1190,7 +1193,7 @@ writes 8 GB to disk: on a real host, swap I/O and the nodes' own writes collide,
 and that is where `ddwrite` dips come from. Then all of them run a CPU test and a disk
 write at the same moment. The host is sampled every second while memory fills.
 
-The verdict is about the **host**, not benchmark scores:
+The verdict is about the **host**; of the scores, only disk is checked, against the tier's floor:
 
 | | When |
 |---|---|
@@ -1199,31 +1202,41 @@ The verdict is about the **host**, not benchmark scores:
 | `OK` | none of those |
 | `ERROR` | a burn VM could not be created or started. Nothing is known about the host; there is no 90% re-run, and it exits 3 |
 
-The last block turns that into one word, then one line per thing burn measured. Only
-memory decides the word:
+The last block turns that into one word, then one line per thing burn measured. Memory and
+the disk floor decide the word:
 
 | Bottom line | When |
 |---|---|
-| `PASS` | memory `OK` |
-| `PASS WITH CONDITIONS` | memory `WARN`; each marginal reading is named (under 1 GB free, swapped out, pressure over 5%). Build, and watch each node's first Flux benchmarks closely |
-| `FAIL` | the full fill `FAIL`ed, with each reason; the 90% line says how far past the edge |
+| `PASS` | memory `OK`, disk at or over the floor |
+| `PASS WITH CONDITIONS` | memory `WARN`, disk at or over the floor; each marginal reading is named (under 1 GB free, swapped out, pressure over 5%). Build, and watch each node's first Flux benchmarks closely |
+| `FAIL` | the full fill `FAIL`ed, with each reason (the 90% line says how far past the edge); **or** a disk line is under the tier's `ddwrite` floor (cumulus 180, nimbus 180, stratus 400 MB/s), marked `— under the <tier> floor` |
 | `NO VERDICT` | `ERROR`: the burn could not run |
 
 ```
-════ fh-burner verdict for pve30: PASS WITH CONDITIONS ════
-  memory, full fill, 2 VMs: WARN — lowest free 185 MB (under 1 GB), 1897 MB swapped out
-  cpu: 351 EPS per VM with 1 running, 292 with 2 (-17%)
-  disk: 231 MB/s per VM with 1 running, 21 with 2 (-91%)
-  disk while memory filled: 218 MB/s per VM with 1 running, 125 with 2 (-43%)
-  do: build, and watch each node's first Flux benchmarks closely
+════ fh-burner verdict for pve31: FAIL ════
+  memory, full fill, 1 VMs: WARN — lowest free 59 MB (under 1 GB), 1031 MB swapped out, memory pressure 12.08% (over 5%)
+  cpu: 335 EPS per VM with 1 running
+  disk: 249 MB/s per VM with 1 running
+  disk while memory filled: 143 MB/s per VM with 1 running — under the cumulus floor 180
+  do: do not build yet — host swap is slowing the node disk: put 4 GB of swap on the SSD pool at pri=10 (Step 0.6 step 3), then burn again
 ```
 
 EPS and MB/s are each step's lowest VM (per tier), shown for the first and the last step
-with the drop between them. They are **not** compared with Flux's floors: sysbench has
-read under Flux's own EPS on one host and matched it on another, and no `dd` setting matches `ddwrite` (pve30
-above: burn's 21 MB/s with both VMs writing at once, Flux's real `ddwrite` median 241).
-Burn cannot say which benchmark will pass; Flux can benchmark every node behind a WAN at
-the same moment, so a big drop is worth watching. `burn-host.sh --summarize
+with the drop between them. EPS is not compared with Flux's floor: sysbench has read under
+Flux's own EPS on one host and matched it on another. Disk is: if the slowest VM at **any**
+step writes under the tier's floor, the bottom line is `FAIL`, and a low middle step is named
+(`(lowest 150 with 2 running)`). The `do:` line says where to look:
+
+- only `disk while memory filled` is low: the host is swapping to a slow disk (pve31 above,
+  swap on its HDD boot disk). 4 GB of swap on the SSD pool at `pri=10`, ahead of the HDD's,
+  took it to 258 MB/s — Step 0.6 step 3, which `host-check` now flags.
+- `disk` is low too, with memory free: the node disk itself is slow. Check its SATA link
+  (`cat /sys/class/ata_link/*/sata_spd` should show 6.0 Gbps for it): pve30's SATA II ports
+  wrote 21 MB/s here with both VMs at once, and Flux failed both its nodes' `ddwrite` (105–127)
+  when it benchmarked them together.
+
+`dd` here is not Flux's `ddwrite`, but a disk under the floor in burn is under it for Flux too,
+and Flux can benchmark every node behind a WAN at the same moment. `burn-host.sh --summarize
 /var/tmp/fh-burn/<run>` reprints a run's bottom line.
 
 By default each burn VM uses **all** its memory, which is where a node's page cache ends
@@ -1231,8 +1244,8 @@ up. When that FAILs, the same ramp runs again at 90%, so the report says how far
 edge the host is: e.g. on a 32 GB desktop with one Nimbus at 31744 MB, `full fill:
 FAIL — memory pressure full 48% (thrashing); host stalled 12 s`, then `90%: WARN`.
 Burn VMs write random data, so KSM merges nothing; real nodes get some memory back from
-KSM, so a host sits a little further from the edge than burn shows. CPU and disk figures
-(EPS, MB/s) are for comparing steps, not Flux's benchmark numbers.
+KSM, so a host sits a little further from the edge than burn shows. EPS is for comparing
+steps, not Flux's benchmark number.
 
 It refuses a host where any of its node VMs already exists: burn VMs next to live nodes
 would fail their benchmarks. Other running VMs, a gateway say, stay on and are listed.
