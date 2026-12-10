@@ -5,7 +5,7 @@ Burn-in for an **empty** Proxmox host before it carries nodes. `fh-toolkit burn 
 per step until the last 4). At each step the new VMs fill their memory while every VM writes to disk, then all of them run a CPU test
 and a disk write at the same moment, while the host is sampled.
 
-The verdict is about the **host** surviving, plus one score check, the disk floor (below):
+The verdict is about the **host** surviving; disk is also checked against the tier's floor (below):
 
 | Verdict | When |
 |---|---|
@@ -15,7 +15,7 @@ The verdict is about the **host** surviving, plus one score check, the disk floo
 | **ERROR** | a burn VM could not be created or started (storage, a leftover VM). Says nothing about the host; no 90% re-run; exit 3 |
 
 The last block of the output is the bottom line, **PASS** / **PASS WITH CONDITIONS** / **FAIL** /
-**NO VERDICT**, with one line per measured finding; memory and the disk floor decide the word
+**NO VERDICT**, with one line per measured finding; memory decides FAIL, a disk under the floor is a condition
 ([docs](../docs/fh-toolkit.md#burn)). `burn-host.sh --summarize <run dir>` reprints it from a
 run's saved files (`verdicts`, `n`, `fill-*/stats`, `fill-*/perf`).
 
@@ -26,9 +26,10 @@ a real nimbus and on another it matched.
 Disk MB/s is also held to the tier's Flux `ddwrite` floor (cumulus 180, nimbus 180, stratus
 400; `DISK_FLOOR` in `burn-host.sh`). If the slowest VM at any step writes under it, with
 memory free (`disk`) or while memory fills (`disk while memory filled`), the bottom line is
-**FAIL**. The `dd` here is not Flux's `ddwrite`, but a host that writes under the floor in burn
-fails Flux's benchmark the same way: pve31 (12-10) wrote 143 MB/s while swapping to its HDD
-boot disk, and 258 with 4 GB of swap on the SSD pool ahead of it.
+**PASS WITH CONDITIONS** (a memory FAIL stays FAIL), and `do:` says burn again. The `dd` here
+is not Flux's `ddwrite`, and one low reading can be a passing slowdown: pve31 (12-10) wrote
+143 MB/s once, then 251–258 in five more burns, with HDD swap or SSD swap alike. Flux's own
+benchmark is the real test.
 
 `--fill max` (the default) has each VM use all its memory; when that FAILs the ramp runs
 again at 90%. On pve25 (i7-4770, 32 GB), one nimbus at 31744 MB with the disk busy: all
@@ -63,7 +64,7 @@ tag is never replaced — and point `BURNER_VERSION` in `protocol/src/burn.ts` a
 downloaded next to each other:
 
 ```bash
-bash fh-burner-0.2.5-host.sh --image /var/lib/vz/fh-burn/fh-burner-0.2.5.qcow2 \
+bash fh-burner-0.2.6-host.sh --image /var/lib/vz/fh-burn/fh-burner-0.2.6.qcow2 \
   --plan "nimbus:31744:8:local-lvm cumulus:7424:4:ss1" [--fill max|<pct>] [--no-retry] [--keep]
 ```
 

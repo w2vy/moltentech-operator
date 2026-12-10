@@ -154,7 +154,7 @@ test("a host with room: nothing to do, no steps listed", () => {
   assert.doesNotMatch(out, /zram:|KSM:/);
 });
 
-test("pve65 as tuned (zram 2 GB prio 100, KSM coef 50) with only HDD swap: every step OK but swap, which wants SSD", () => {
+test("pve65 as tuned (zram 2 GB prio 100, KSM coef 50, HDD swap): nothing to do, HDD swap is a WARN", () => {
   const out = run(pve65, {
     memMb: 15871,
     swaps: [
@@ -165,12 +165,11 @@ test("pve65 as tuned (zram 2 GB prio 100, KSM coef 50) with only HDD swap: every
   });
   assert.match(out, /^OK +1\. zram: 2047 MB, priority 100/m);
   assert.match(out, /^OK +2\. KSM: .*sharing 1024 MB/m);
-  assert.match(out, /^TODO +3\. Disk swap: 8192 MB on sda \(HDD\) - a spinning disk\. .*pve31: 143 MB\/s.*Add 4 GB of SSD swap at pri=10/m);
-  assert.match(out, /Fallback - a thin volume in the VM pool/);
-  assert.match(out, /lvcreate -V 4G -T ssd\/data -n swap/);
+  assert.match(out, /^WARN +3\. Disk swap: 8192 MB on sda \(HDD\) - a spinning disk\. If benchmarks fail on ddwrite while the host swaps, add 4 GB of SSD swap at pri=10/m);
+  assert.doesNotMatch(out, /lvcreate/);
   assert.match(out, /^OK +4\. VM sizes/m);
   assert.match(out, /KSM is saving 1024 MB on top \(412 full scans, ksmtuned up [^,]+, its config changed \d+m ago\)\./);
-  assert.match(out, /pve65: 1 step\(s\) to do/);
+  assert.match(out, /pve65: nothing left to do/);
 });
 
 test("pve31 as fixed (SSD thin swap pri 10 ahead of the HDD's -1): the VM-disk WARN, not the HDD TODO", () => {
@@ -208,8 +207,8 @@ test("fresh 2-cumulus box at default sizes: zram, KSM and smaller VMs to do", ()
   assert.match(out, /^TODO +2\. KSM: 2 VMs .*KSM_THRES_COEF=20, want 50/m);
   assert.match(out, /sed -i '\/KSM_THRES_COEF=\/d' \/etc\/ksmtuned\.conf; echo KSM_THRES_COEF=50 >> \/etc\/ksmtuned\.conf/);
   assert.match(out, /^TODO +4\. VM sizes: .*\n.*vmMemoryMb \{"cumulus":7680\} on pve65/m);
-  assert.match(out, /^TODO +3\. Disk swap: 8192 MB on sda \(HDD\) - a spinning disk/m);
-  assert.match(out, /pve65: 4 step\(s\) to do/);
+  assert.match(out, /^WARN +3\. Disk swap: 8192 MB on sda \(HDD\) - a spinning disk/m);
+  assert.match(out, /pve65: 3 step\(s\) to do/);
 });
 
 test("zram below disk swap priority is flagged", () => {
@@ -503,7 +502,7 @@ test("--room nimbus on pve20: RAM short, the gateway named as the fix with its s
   // Last, everything it takes, in order: the RAM fix, then the steps by name.
   assert.match(
     out,
-    /pve20: one more nimbus fits once you:\n  1\. shrink OPNsense-186 to 2048 MB\n  2\. do the steps: 1\. zram, 2\. KSM, 3\. Disk swap, 4\. VM sizes\nThen add it with fh-toolkit inventory, and build it alone, after the other VMs have settled\.\n$/
+    /pve20: one more nimbus fits once you:\n  1\. shrink OPNsense-186 to 2048 MB\n  2\. do the steps: 1\. zram, 2\. KSM, 4\. VM sizes\nThen add it with fh-toolkit inventory, and build it alone, after the other VMs have settled\.\n$/
   );
 });
 
