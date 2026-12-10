@@ -13,7 +13,9 @@
  *   2. KSM held on, KSM_THRES_COEF=50 (2+ VMs only — one VM has nothing to share)
  *   3. ≥4 GB of swap on a disk the VMs do not benchmark on; a thin volume in the VM pool
  *      is the fallback (it drags ddwrite at boot peaks). Required for ONE VM: pve50's
- *      first boot was OOM-killed with zram alone.
+ *      first boot was OOM-killed with zram alone. Not a spinning disk: on pve31 (12-10)
+ *      swapping to its HDD boot disk dragged the VM disk to 143 MB/s while memory filled,
+ *      under the 180 floor; 4 GB of SSD swap ahead of it gave 258.
  *   4. smaller VMs (`vmMemoryMb`) — last, because it spends the RAM check's margin; and when
  *      even the smallest sizes leave the host under ~200 MB (pve50 runs at 255), too many VMs.
  * On ZFS a step 0 comes first: cap the ARC, which otherwise takes up to half the RAM.
@@ -398,7 +400,7 @@ while read -r name type kb _used prio; do
     /dev/zram*) zram_mb=$((zram_mb + mb)); [ "$prio" -gt "$zram_prio" ] && zram_prio=$prio ;;
     *) disk_mb=$((disk_mb + mb)); [ "$prio" -gt "$disk_prio" ] && disk_prio=$prio
        if [ "$type" = file ]; then dev=$(findmnt -nvo SOURCE -T "$R$name" 2>/dev/null); else dev=$name; fi
-       swap_devs="$swap_devs $dev" ;;
+       swap_devs="$swap_devs $dev:$mb:$prio" ;;
   esac
 done < "$R/proc/swaps"
 if [ "$zram_mb" -ge $((${ZRAM_MIN_MB} - 64)) ] && [ "$zram_prio" -gt "$disk_prio" ]; then
@@ -429,30 +431,29 @@ else
 fi
 
 # --- 3. Swap on a disk the VMs do not benchmark on ----------------------------------------
+# MB of swap by where it lives: off the VM disk and not spinning (fast), on a spinning disk
+# off the VM disk (hdd), in the VM pool (pool); and the hdd and pool kinds' highest priority.
 on_pool=0; off_pool=0; on_zvol=""; swap_on=""
-for d in $swap_devs; do
+fast_mb=0; hdd_mb=0; pool_mb=0; hdd_prio=-999; pool_prio=-999
+for e in $swap_devs; do
+  d=\${e%%:*}; r=\${e#*:}; mb=\${r%%:*}; prio=\${r#*:}
   for disk in $(disks_of "$d"); do
     case "$disk" in zd*) on_zvol="$on_zvol $d" ;; esac
-    case " $pool_disks " in *" $disk "*) on_pool=1 ;; *) off_pool=1 ;; esac
-    swap_on="\${swap_on:+$swap_on, }$(disk_kind "$disk")"
+    kind=$(disk_kind "$disk")
+    case " $pool_disks " in
+      *" $disk "*) on_pool=1; pool_mb=$((pool_mb + mb)); [ "$prio" -gt "$pool_prio" ] && pool_prio=$prio ;;
+      *) off_pool=1
+         case "$kind" in
+           *"(HDD)") hdd_mb=$((hdd_mb + mb)); [ "$prio" -gt "$hdd_prio" ] && hdd_prio=$prio ;;
+           *) fast_mb=$((fast_mb + mb)) ;;
+         esac ;;
+    esac
+    swap_on="\${swap_on:+$swap_on, }$kind"
   done
 done
 need="recommended"; [ "$NVM" -eq 1 ] && need="REQUIRED - one VM's first boot peaks while it downloads the chain, and was killed without it"
-if [ -n "$on_zvol" ]; then
-  say TODO "3. Disk swap: $disk_mb MB on $swap_on - swap on a ZFS volume can hang the host when memory runs short. Move it to a disk of its own:"
-  cmd "swapoff$on_zvol; sed -i '/zd[0-9]\\|zvol/s/^/#/' /etc/fstab    # then add the disk below"
-  cmd "lsblk -d -o NAME,TRAN,SIZE,MODEL" \\
-      "mkswap -L fhswap /dev/<disk>    # CHECK <disk> - mkswap erases it" \\
-      "echo 'LABEL=fhswap none swap sw,pri=10 0 0' >> /etc/fstab; swapon -a; swapon --show"
-elif [ "$disk_mb" -ge $((${DISK_SWAP_MIN_MB} - 64)) ] && [ -z "$pool_disks" ]; then
-  say WARN "3. Disk swap: $disk_mb MB on \${swap_on:-?}, but cannot tell which disk VM storage '$POOLS' (\${stype:-not in storage.cfg}) uses - check it is not that one."
-elif [ "$disk_mb" -ge $((${DISK_SWAP_MIN_MB} - 64)) ] && [ "$off_pool" -eq 1 ]; then
-  say OK "3. Disk swap: $disk_mb MB on $swap_on, off the VM disk ($pool_disks)."
-elif [ "$disk_mb" -ge $((${DISK_SWAP_MIN_MB} - 64)) ] && [ "$on_pool" -eq 1 ]; then
-  say WARN "3. Disk swap: $disk_mb MB on $swap_on - the VM disk. If benchmarks fail on ddwrite, move swap to a small SSD/NVMe of its own (an M.2 PCIe card works)."
-else
-  if [ -n "$pool_disks" ]; then where="VM disk: $pool_disks"; else where="VM storage '$POOLS'"; fi
-  say TODO "3. Disk swap: $disk_mb MB - want ${DISK_SWAP_MIN_MB} MB or more, on a disk the VMs do not use ($need). $where."
+# The ways to add swap: a disk of its own, else (lvmthin) a thin volume in the VM pool.
+swap_fix() {
   echo "      Best - a separate SSD/NVMe (an M.2 card works; it need not boot). CHECK <disk> - mkswap erases it:"
   cmd "lsblk -d -o NAME,TRAN,SIZE,MODEL" \\
       "mkswap -L fhswap /dev/<disk>" \\
@@ -466,6 +467,30 @@ else
         "mkswap /dev/$vg/swap" \\
         "echo '/dev/$vg/swap none swap sw,pri=10 0 0' >> /etc/fstab; swapon -a; swapon --show"
   fi
+}
+min_mb=$((${DISK_SWAP_MIN_MB} - 64))
+if [ -n "$on_zvol" ]; then
+  say TODO "3. Disk swap: $disk_mb MB on $swap_on - swap on a ZFS volume can hang the host when memory runs short. Move it to a disk of its own:"
+  cmd "swapoff$on_zvol; sed -i '/zd[0-9]\\|zvol/s/^/#/' /etc/fstab    # then add the disk below"
+  cmd "lsblk -d -o NAME,TRAN,SIZE,MODEL" \\
+      "mkswap -L fhswap /dev/<disk>    # CHECK <disk> - mkswap erases it" \\
+      "echo 'LABEL=fhswap none swap sw,pri=10 0 0' >> /etc/fstab; swapon -a; swapon --show"
+elif [ "$disk_mb" -ge "$min_mb" ] && [ -z "$pool_disks" ]; then
+  say WARN "3. Disk swap: $disk_mb MB on \${swap_on:-?}, but cannot tell which disk VM storage '$POOLS' (\${stype:-not in storage.cfg}) uses - check it is not that one."
+elif [ "$fast_mb" -ge "$min_mb" ]; then
+  say OK "3. Disk swap: $disk_mb MB on $swap_on, off the VM disk ($pool_disks)."
+elif [ "$pool_mb" -ge "$min_mb" ] && [ "$hdd_mb" -gt 0 ] && [ "$pool_prio" -le "$hdd_prio" ]; then
+  say TODO "3. Disk swap: $disk_mb MB on $swap_on - the HDD (priority $hdd_prio) is used before the VM pool's swap ($pool_prio). In /etc/fstab give the pool's swap pri=10 and the HDD's pri=-1, then:"
+  cmd "swapoff -a; swapon -a; swapon --show"
+elif [ "$pool_mb" -ge "$min_mb" ]; then
+  say WARN "3. Disk swap: $disk_mb MB on $swap_on - the VM disk. If benchmarks fail on ddwrite, move swap to a small SSD/NVMe of its own (an M.2 PCIe card works)."
+elif [ "$hdd_mb" -ge "$min_mb" ]; then
+  say TODO "3. Disk swap: $hdd_mb MB on $swap_on - a spinning disk. Swapping to it drags the VM disk's ddwrite under the floor while memory is full (pve31: 143 MB/s; 258 with 4 GB of SSD swap ahead of it). Add 4 GB of SSD swap at pri=10; the HDD's stays as overflow:"
+  swap_fix
+else
+  if [ -n "$pool_disks" ]; then where="VM disk: $pool_disks"; else where="VM storage '$POOLS'"; fi
+  say TODO "3. Disk swap: $disk_mb MB - want ${DISK_SWAP_MIN_MB} MB or more, on a disk the VMs do not use ($need). $where."
+  swap_fix
 fi
 
 # --- 4. Smaller VMs -----------------------------------------------------------------------
